@@ -264,7 +264,9 @@ The global `pre-end` hook from the worktool design, kept in my dotfiles:
 #!/bin/sh
 set -eu
 repo=$(basename "$WORK_REPO")
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "$WORK_BRANCH"
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+# can't find the branch.
+set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
 tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
