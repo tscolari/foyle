@@ -134,7 +134,13 @@ rerun check and the output.
   belongs to the worktree when the `cwd` in its `type: "session"` header
   record is the worktree or a path below it (`worktree + "/"`). That keeps
   `…-fix-cache` and `…-fix-cache-v2` apart. Subdirectories next to session
-  files hold subagent transcripts and are skipped.
+  files hold subagent transcripts and are skipped. Problems are per file *(my call)*:
+  a file in this worktree's own directory whose header can't be read is a
+  failure for that file only, and the other sessions are still archived. A
+  file in a directory that only matches the prefix (a subdirectory of the
+  worktree, or a sibling such as `…-v2`) whose header can't be read is
+  skipped with a note on stderr, because its owner can't be known. Another
+  workspace's broken file never fails this one.
 - **Read: what's kept** *(decided)*. Only what I said or asked for, and the
   agent's text replies:
 
@@ -142,6 +148,7 @@ rerun check and the output.
   |---|---|
   | `type: "message"`, `role: "user"`: its `text` parts, plus `[image]` for each `image` part | a **You** turn |
   | `type: "custom_message"`, `customType: "skill-prompt"`, `attribution: "user"` | a **You** turn: `invoked <details.name>: <details.args>`; the skill's body (`details.prompt`) is left out, because it's a known file and adds nothing to the record |
+  | `type: "custom_message"`, `customType: "collab-prompt"`, `attribution: "user"` | a **You** turn: `from <details.from>: <its text>`. omp treats it as operator text, and in a collab room it can be another person's prompt, which an auditor wants to see *(my call)* |
   | `type: "message"`, `role: "assistant"`: its `text` parts | an **Agent** turn |
 
   Everything else is dropped: `thinking` and `toolCall` parts, tool results,
@@ -151,8 +158,7 @@ rerun check and the output.
   prompt digests), `branch_summary` and `model_usage`. User-attributed
   `custom_message` records with `display: false` are dropped too: omp marks
   its own companions to my messages that way (`<keyword>-notice`,
-  `image-attachment`, `image-attachment-description`). So is `collab-prompt`,
-  which is another agent's prompt, not mine *(my call)*. An unknown record
+  `image-attachment`, `image-attachment-description`). An unknown record
   type is dropped, but a displayed user-attributed `custom_message` of an
   unknown `customType` is an error. That's text I may have written, and
   foyle shouldn't silently lose it.
@@ -160,7 +166,9 @@ rerun check and the output.
   a rewind leaves an abandoned branch in the file. The main body follows the
   path from the root to the session's leaf, found the way omp finds it: the
   last id-bearing record's `activeLeafId` when that's a string, else that
-  record's own `id`; a `null` `activeLeafId` means an empty main path. Side
+  record's own `id`; a `null` `activeLeafId` means an empty main path. An
+  `activeLeafId` that names no record falls back, as in omp, to the last
+  record without an `activeLeafId` of its own. Side
   jobs (titles, recaps) write `model_usage` records that hang off earlier
   messages, so the last record alone isn't the leaf. Every other branch with
   kept turns goes, in file order, in a final "Abandoned branches" section,
