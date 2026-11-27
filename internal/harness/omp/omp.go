@@ -45,6 +45,12 @@ func (h *Harness) Name() string { return "omp" }
 // Find lists the top-level sessions under agent/sessions whose recorded cwd
 // is worktree or below it. Directory names only narrow the search: omp
 // encodes the cwd with "/" turned into "-", which can't tell the two apart.
+//
+// Find returns every ref it matched even when err != nil. A file whose
+// header can't be read is reported in a *harness.FindError: in Failed when
+// it's in the worktree's own directory, in Skipped when its directory only
+// matches the prefix (a subdirectory of the worktree or a sibling), since
+// its owner can't be known. Any other error is fatal.
 func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionRef, error) {
 	wt, err := canonical(worktree)
 	if err != nil {
@@ -63,22 +69,36 @@ func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionR
 	if err != nil {
 		return nil, fmt.Errorf("find omp sessions: %w", err)
 	}
-	var refs []harness.SessionRef
+	var (
+		refs []harness.SessionRef
+		fe   harness.FindError
+	)
 	for _, d := range dirs {
 		if !d.IsDir() || (d.Name() != prefix && !strings.HasPrefix(d.Name(), prefix+"-")) {
 			continue
 		}
+		problem := func(name string, err error) {
+			err = fmt.Errorf("%s: %w", name, err)
+			if d.Name() == prefix {
+				fe.Failed = append(fe.Failed, err)
+			} else {
+				fe.Skipped = append(fe.Skipped, err)
+			}
+		}
 		files, err := sessionFiles(fsys, d.Name())
 		if err != nil {
-			return nil, fmt.Errorf("find omp sessions: %w", err)
+			problem(filepath.Join(root, d.Name()), err)
+			continue
 		}
 		for _, p := range files {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return refs, err
 			}
+			name := filepath.Join(root, filepath.FromSlash(p))
 			cwd, ok, err := headerCwd(fsys, p)
 			if err != nil {
-				return nil, fmt.Errorf("find omp sessions: %s: %w", filepath.Join(root, p), err)
+				problem(name, err)
+				continue
 			}
 			if !ok {
 				continue
@@ -88,9 +108,12 @@ func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionR
 				continue
 			}
 			if c == wt || strings.HasPrefix(c, wt+string(filepath.Separator)) {
-				refs = append(refs, harness.SessionRef{FS: fsys, Path: p, Source: "local"})
+				refs = append(refs, harness.SessionRef{FS: fsys, Path: p, Source: "local", Name: name})
 			}
 		}
+	}
+	if len(fe.Failed) > 0 || len(fe.Skipped) > 0 {
+		return refs, &fe
 	}
 	return refs, nil
 }
@@ -104,7 +127,7 @@ func (h *Harness) Imported(fsys fs.FS, source string) ([]harness.SessionRef, err
 	}
 	refs := make([]harness.SessionRef, 0, len(files))
 	for _, p := range files {
-		refs = append(refs, harness.SessionRef{FS: fsys, Path: p, Source: source})
+		refs = append(refs, harness.SessionRef{FS: fsys, Path: p, Source: source, Name: source + ":" + p})
 	}
 	return refs, nil
 }
@@ -237,15 +260,21 @@ type node struct {
 	at         time.Time
 	turn       *transcript.Turn
 	model      string // for an Agent turn
+	ownLeaf    bool   // the record has an activeLeafId of its own
 }
 
-// Read returns the session's conversation. See the package's kept-records
-// rules in turnOf; the main body is the path from the last record back to
-// the root, and every other branch with kept turns is abandoned.
+// Read returns the session's conversation: turnOf decides which records are
+// kept, the main body is the path from the root to the leaf mainPathOf
+// finds, and every other branch with kept turns is abandoned. Errors start
+// with ref.Name (ref.Path when Name is empty).
 func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
+	name := ref.Name
+	if name == "" {
+		name = ref.Path
+	}
 	data, err := fs.ReadFile(ref.FS, ref.Path)
 	if err != nil {
-		return transcript.Transcript{}, fmt.Errorf("read omp session %s: %w", ref.Path, err)
+		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, err)
 	}
 	sum := sha256.Sum256(data)
 	tr := transcript.Transcript{
@@ -254,7 +283,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 		SourceSHA256: hex.EncodeToString(sum[:]),
 	}
 	fail := func(n int, format string, args ...any) (transcript.Transcript, error) {
-		return transcript.Transcript{}, fmt.Errorf("read omp session %s: line %d: %s", ref.Path, n, fmt.Sprintf(format, args...))
+		return transcript.Transcript{}, fmt.Errorf("%s: line %d: %s", name, n, fmt.Sprintf(format, args...))
 	}
 
 	var nodes []*node
@@ -296,7 +325,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 		if env.ID == "" {
 			continue
 		}
-		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes)}
+		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes), ownLeaf: len(env.ActiveLeafID) > 0}
 		lastLeaf = env.ActiveLeafID
 		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
 			nd.at = t.UTC()
@@ -315,7 +344,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 		nodes = append(nodes, nd)
 	}
 	if !sawHeader {
-		return transcript.Transcript{}, fmt.Errorf("read omp session %s: no session record", ref.Path)
+		return transcript.Transcript{}, fmt.Errorf("%s: no session record", name)
 	}
 	if len(nodes) == 0 {
 		return tr, nil
@@ -345,9 +374,9 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	}
 
 	claimed := map[*node]bool{}
-	mainPath, err := mainPathOf(nodes[len(nodes)-1], lastLeaf, byID, ancestry)
+	mainPath, err := mainPathOf(nodes, lastLeaf, byID, ancestry)
 	if err != nil {
-		return transcript.Transcript{}, fmt.Errorf("read omp session %s: %w", ref.Path, err)
+		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, err)
 	}
 	for _, nd := range mainPath {
 		claimed[nd] = true
@@ -433,10 +462,14 @@ func turns(path []*node) []transcript.Turn {
 	return out
 }
 
-// turnOf applies the kept-records table to one record: user message text and
-// a user's skill call become You turns, assistant message text an Agent turn,
-// everything else is dropped. who is empty for a dropped record. A
-// user-attributed custom_message of an unknown type is an error.
+// turnOf applies the kept-records table to one record. You turns: a user
+// message's text parts and an "[image]" per image part; a user's
+// skill-prompt as "invoked <name>[: <args>]" plus its images; a user's
+// collab-prompt as "from <from>: <text>". Agent turns: an assistant
+// message's text parts. Everything else is dropped (who is empty),
+// including user-attributed custom_messages with display: false. A
+// displayed user-attributed custom_message of an unknown type, or a
+// skill-prompt without a name, is an error.
 func turnOf(typ string, line []byte) (text, who, model string, err error) {
 	switch typ {
 	case "message":
@@ -474,42 +507,59 @@ func turnOf(typ string, line []byte) (text, who, model string, err error) {
 		if err := json.Unmarshal(line, &r); err != nil {
 			return "", "", "", err
 		}
-		// Agent-attributed records, omp's hidden companions to a user
-		// message, and another agent's collab prompt aren't mine.
-		if r.Attribution != "user" || (r.Display != nil && !*r.Display) || r.CustomType == "collab-prompt" {
+		// Agent-attributed records and omp's hidden companions to a user
+		// message aren't mine.
+		if r.Attribution != "user" || (r.Display != nil && !*r.Display) {
 			return "", "", "", nil
-		}
-		if r.CustomType != "skill-prompt" {
-			return "", "", "", fmt.Errorf("user custom_message of unknown customType %q", r.CustomType)
 		}
 		var details struct {
 			Name string `json:"name"`
 			Args string `json:"args"`
+			From string `json:"from"`
 		}
-		if len(r.Details) > 0 {
+		if len(r.Details) > 0 && string(r.Details) != "null" {
 			if err := json.Unmarshal(r.Details, &details); err != nil {
-				return "", "", "", fmt.Errorf("skill-prompt details: %w", err)
+				return "", "", "", fmt.Errorf("%s details: %w", r.CustomType, err)
 			}
 		}
-		parts := []string{"invoked " + details.Name}
-		if details.Args != "" {
-			parts[0] += ": " + details.Args
+		switch r.CustomType {
+		case "skill-prompt":
+			if details.Name == "" {
+				return "", "", "", errors.New("skill-prompt without details.name")
+			}
+			parts := []string{"invoked " + details.Name}
+			if details.Args != "" {
+				parts[0] += ": " + details.Args
+			}
+			// The skill body is a known file; only attached images are kept.
+			images, err := imageParts(r.Content)
+			if err != nil {
+				return "", "", "", err
+			}
+			return strings.Join(append(parts, images...), "\n\n"), you, "", nil
+		case "collab-prompt":
+			text, err := contentText(r.Content, false)
+			if err != nil || strings.TrimSpace(text) == "" {
+				return "", "", "", err
+			}
+			if details.From != "" {
+				text = "from " + details.From + ": " + text
+			}
+			return text, you, "", nil
 		}
-		// The skill body is a known file; only attached images are kept.
-		images, err := imageParts(r.Content)
-		if err != nil {
-			return "", "", "", err
-		}
-		return strings.Join(append(parts, images...), "\n\n"), you, "", nil
+		return "", "", "", fmt.Errorf("user custom_message of unknown customType %q", r.CustomType)
 	}
 	return "", "", "", nil
 }
 
 // mainPathOf finds the session's leaf the way omp does, from the last
-// id-bearing record: its activeLeafId when that's a string, an empty path
-// when it's null, else the record itself. It returns the root-to-leaf path.
-func mainPathOf(last *node, activeLeaf json.RawMessage, byID map[string]*node, ancestry func(*node) []*node) ([]*node, error) {
-	leaf := last
+// id-bearing record: its activeLeafId when that's a string naming a record,
+// an empty path when it's null, else the record itself. A dangling
+// activeLeafId falls back to the last record without an activeLeafId of
+// its own, or an empty path when there's none. It returns the root-to-leaf
+// path.
+func mainPathOf(nodes []*node, activeLeaf json.RawMessage, byID map[string]*node, ancestry func(*node) []*node) ([]*node, error) {
+	leaf := nodes[len(nodes)-1]
 	switch s := strings.TrimSpace(string(activeLeaf)); {
 	case s == "null":
 		return nil, nil
@@ -518,9 +568,19 @@ func mainPathOf(last *node, activeLeaf json.RawMessage, byID map[string]*node, a
 		if err := json.Unmarshal(activeLeaf, &id); err != nil {
 			return nil, fmt.Errorf("activeLeafId: %w", err)
 		}
-		var ok bool
-		if leaf, ok = byID[id]; !ok {
-			return nil, fmt.Errorf("activeLeafId %q names no record", id)
+		if named, ok := byID[id]; ok {
+			leaf = named
+			break
+		}
+		leaf = nil
+		for i := len(nodes) - 1; i >= 0; i-- {
+			if !nodes[i].ownLeaf {
+				leaf = nodes[i]
+				break
+			}
+		}
+		if leaf == nil {
+			return nil, nil
 		}
 	}
 	return ancestry(leaf), nil
