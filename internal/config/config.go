@@ -1,0 +1,81 @@
+// Package config reads foyle's configuration file: one key=value pair per
+// line, with blank lines and lines starting with # ignored.
+package config
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Config holds the settings read from the configuration file.
+type Config struct {
+	// Dest is the directory archives are written under.
+	Dest string
+}
+
+// DefaultPath returns the configuration file's location,
+// ~/.config/foyle/config.
+func DefaultPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config path: %w", err)
+	}
+	return filepath.Join(home, ".config", "foyle", "config"), nil
+}
+
+// Load reads the configuration file at path. A missing file gives a zero
+// Config and no error.
+func Load(path string) (Config, error) {
+	var cfg Config
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, fmt.Errorf("read config: %w", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for n := 1; scanner.Scan(); n++ {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return Config{}, fmt.Errorf("%s line %d: want key=value", path, n)
+		}
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		switch key {
+		case "dest":
+			if cfg.Dest, err = expandTilde(value); err != nil {
+				return Config{}, fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+		default:
+			return Config{}, fmt.Errorf("%s line %d: unknown key %q", path, n, key)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Config{}, fmt.Errorf("read config: %w", err)
+	}
+	return cfg, nil
+}
+
+// expandTilde replaces a leading ~ (alone or followed by /) with the home
+// directory.
+func expandTilde(value string) (string, error) {
+	if value != "~" && !strings.HasPrefix(value, "~/") {
+		return value, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("expand ~: %w", err)
+	}
+	return filepath.Join(home, value[1:]), nil
+}
