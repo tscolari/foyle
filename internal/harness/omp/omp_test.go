@@ -1,0 +1,437 @@
+package omp_test
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/tscolari/foyle/internal/harness"
+	"github.com/tscolari/foyle/internal/harness/omp"
+	"github.com/tscolari/foyle/internal/transcript"
+)
+
+// base is the synthetic sessions' clock; at(n) is n seconds after it.
+var base = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func at(n int) time.Time { return base.Add(time.Duration(n) * time.Second) }
+
+func ts(n int) string { return at(n).Format("2006-01-02T15:04:05.000Z") }
+
+type rec = map[string]any
+
+func header(cwd string) rec {
+	return rec{"type": "session", "version": 3, "id": "sess-0001", "timestamp": ts(0), "cwd": cwd, "title": "header title", "titleSource": "auto"}
+}
+
+func title(s string) rec {
+	return rec{"type": "title", "v": 1, "title": s, "source": "auto", "updatedAt": ts(0), "pad": "    "}
+}
+
+func parentOf(parent string) any {
+	if parent == "" {
+		return nil
+	}
+	return parent
+}
+
+func text(s string) rec { return rec{"type": "text", "text": s} }
+func thinking(s string) rec {
+	return rec{"type": "thinking", "thinking": s, "thinkingSignature": "sig"}
+}
+func toolCall(name string) rec {
+	return rec{"type": "toolCall", "id": "call-" + name, "name": name, "arguments": rec{"path": "x"}, "intent": "doing"}
+}
+
+func message(id, parent string, n int, role, model string, parts ...rec) rec {
+	m := rec{"role": role, "content": parts, "timestamp": at(n).UnixMilli()}
+	if role == "user" {
+		m["attribution"] = "user"
+	}
+	if model != "" {
+		m["model"] = model
+		m["provider"] = "synthetic"
+		m["api"] = "synthetic"
+	}
+	return rec{"type": "message", "id": id, "parentId": parentOf(parent), "timestamp": ts(n), "message": m}
+}
+
+func user(id, parent string, n int, s string) rec {
+	return message(id, parent, n, "user", "", text(s))
+}
+
+func assistant(id, parent string, n int, model string, parts ...rec) rec {
+	return message(id, parent, n, "assistant", model, parts...)
+}
+
+func toolResult(id, parent string, n int) rec {
+	return message(id, parent, n, "toolResult", "", text("tool output"))
+}
+
+func customMessage(id, parent string, n int, customType, attribution string, details rec) rec {
+	r := rec{"type": "custom_message", "id": id, "parentId": parentOf(parent), "timestamp": ts(n), "customType": customType, "attribution": attribution, "content": "custom body", "display": true}
+	if details != nil {
+		r["details"] = details
+	}
+	return r
+}
+
+func custom(id, parent string, n int, customType string) rec {
+	return rec{"type": "custom", "id": id, "parentId": parentOf(parent), "timestamp": ts(n), "customType": customType, "data": rec{"x": 1}}
+}
+
+func modelUsage(id, parent string, n int, model, purpose string) rec {
+	return rec{"type": "model_usage", "id": id, "parentId": parentOf(parent), "timestamp": ts(n), "model": model, "provider": "synthetic", "api": "synthetic", "purpose": purpose, "usage": rec{"input": 1}}
+}
+
+func modelChange(id string, n int) rec {
+	return rec{"type": "model_change", "id": id, "parentId": nil, "timestamp": ts(n), "model": "synthetic/model-a"}
+}
+
+func jsonl(t *testing.T, recs ...rec) []byte {
+	t.Helper()
+	var b strings.Builder
+	for _, r := range recs {
+		line, err := json.Marshal(r)
+		require.NoError(t, err)
+		b.Write(line)
+		b.WriteByte('\n')
+	}
+	return []byte(b.String())
+}
+
+func read(t *testing.T, data []byte) (transcript.Transcript, error) {
+	t.Helper()
+	ref := harness.SessionRef{FS: fstest.MapFS{"s.jsonl": {Data: data}}, Path: "s.jsonl", Source: "local"}
+	return omp.New(t.TempDir()).Read(ref)
+}
+
+func writeFile(t *testing.T, p string, data []byte) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+	require.NoError(t, os.WriteFile(p, data, 0o600))
+}
+
+// session writes a minimal session file for cwd into the omp home's dir.
+func session(t *testing.T, home, dir, name, cwd string) {
+	t.Helper()
+	data := jsonl(t, title("t"), header(cwd), modelChange("m1", 1), user("u1", "m1", 2, "hi"))
+	writeFile(t, filepath.Join(home, "agent", "sessions", dir, name), data)
+}
+
+func paths(refs []harness.SessionRef) []string {
+	var out []string
+	for _, r := range refs {
+		out = append(out, r.Path)
+	}
+	return out
+}
+
+func TestName(t *testing.T) {
+	require.Equal(t, "omp", omp.New(t.TempDir()).Name())
+}
+
+func TestFindByRecordedCwd(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
+	session(t, home, "-2965-x-internal", "b.jsonl", "/w/2965-x/internal")
+	session(t, home, "-2965-x-v2", "c.jsonl", "/w/2965-x-v2")
+	session(t, home, "-2382-y", "d.jsonl", "/w/2382-y")
+	// A directory name that passes the prefix filter but whose sessions
+	// were recorded elsewhere is filtered out by cwd.
+	session(t, home, "-2965-x", "e.jsonl", "/w/2965-x-v2")
+
+	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"-2965-x/a.jsonl", "-2965-x-internal/b.jsonl"}, paths(refs))
+	for _, r := range refs {
+		require.Equal(t, "local", r.Source)
+		_, err := omp.New(home).Read(r)
+		require.NoError(t, err)
+	}
+}
+
+func TestFindOutsideHome(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "--opt-2965-x--", "a.jsonl", "/opt/2965-x")
+	session(t, home, "--opt-2965-x-internal--", "b.jsonl", "/opt/2965-x/internal")
+	session(t, home, "--opt-2965-x-v2--", "c.jsonl", "/opt/2965-x-v2")
+
+	refs, err := omp.New(home).Find(t.Context(), "/opt/2965-x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"--opt-2965-x--/a.jsonl", "--opt-2965-x-internal--/b.jsonl"}, paths(refs))
+}
+
+func TestFindResolvesSymlinks(t *testing.T) {
+	userHome := t.TempDir() // on macOS itself behind the /var -> /private/var link
+	t.Setenv("HOME", userHome)
+	real, err := filepath.EvalSymlinks(userHome)
+	require.NoError(t, err)
+	wt := filepath.Join(real, "work", "2965-x")
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "internal"), 0o700))
+	require.NoError(t, os.Symlink(filepath.Join(real, "work"), filepath.Join(real, "link")))
+
+	home := t.TempDir()
+	session(t, home, "-work-2965-x", "a.jsonl", wt)
+	// cwd recorded through the link resolves to the worktree too.
+	session(t, home, "-work-2965-x", "b.jsonl", filepath.Join(real, "link", "2965-x", "internal"))
+	session(t, home, "-work-2965-x-v2", "c.jsonl", wt+"-v2")
+
+	refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "2965-x")+"/")
+	require.NoError(t, err)
+	require.Equal(t, []string{"-work-2965-x/a.jsonl", "-work-2965-x/b.jsonl"}, paths(refs))
+}
+
+func TestFindSkipsSubagentDirs(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
+	session(t, home, filepath.Join("-2965-x", "a"), "sub.jsonl", "/w/2965-x")
+
+	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"-2965-x/a.jsonl"}, paths(refs))
+}
+
+func TestFindNoSessionsDir(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	refs, err := omp.New(t.TempDir()).Find(t.Context(), "/w/2965-x")
+	require.NoError(t, err)
+	require.Empty(t, refs)
+}
+
+func TestImportedSkipsSubdirs(t *testing.T) {
+	data := jsonl(t, header("/elsewhere"), user("u1", "", 1, "hi"))
+	fsys := fstest.MapFS{
+		"a.jsonl":       {Data: data},
+		"b.jsonl":       {Data: data},
+		"notes.txt":     {Data: []byte("x")},
+		"a/sub.jsonl":   {Data: data},
+		"dir.jsonl/x.y": {Data: data},
+	}
+	refs, err := omp.New(t.TempDir()).Imported(fsys, "import:/tmp/s.tar")
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.jsonl", "b.jsonl"}, paths(refs))
+	for _, r := range refs {
+		require.Equal(t, "import:/tmp/s.tar", r.Source)
+		require.Equal(t, fsys, r.FS)
+	}
+}
+
+func conversation(t *testing.T) []byte {
+	return jsonl(t,
+		title("Synthetic title"),
+		header("/w/2965-x"),
+		modelChange("m1", 1),
+		custom("c1", "m1", 2, "date-cwd-reminder"),
+		message("d1", "c1", 3, "developer", "", text("developer text")),
+		user("u1", "d1", 4, "hi"),
+		customMessage("s1", "u1", 5, "skill-prompt", "user", rec{"name": "brainstorming", "args": "a website", "path": "/skills/b.md", "prompt": "SKILL BODY", "lineCount": 3}),
+		assistant("a1", "s1", 6, "synthetic/model-a", thinking("pondering"), toolCall("read")),
+		toolResult("r1", "a1", 7),
+		customMessage("x1", "r1", 8, "async-result", "agent", rec{"jobId": "j"}),
+		message("k1", "x1", 9, "custom", "", text("custom role text")),
+		modelUsage("mu1", "k1", 10, "synthetic/side", "title"),
+		assistant("a2", "mu1", 11, "synthetic/model-a", thinking("more"), text("answer")),
+		rec{"type": "brand_new_kind", "id": "n1", "parentId": "a2", "timestamp": ts(12), "text": "unknown"},
+	)
+}
+
+func TestReadKeepsOnlyConversation(t *testing.T) {
+	data := conversation(t)
+	tr, err := read(t, data)
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(4), Text: "hi"},
+		{Who: "You", At: at(5), Text: "invoked brainstorming: a website"},
+		{Who: "Agent", At: at(11), Text: "answer"},
+	}, tr.Turns)
+	require.Empty(t, tr.Abandoned)
+	require.Equal(t, "omp", tr.Harness)
+	require.Equal(t, "sess-0001", tr.ID)
+	require.Equal(t, "Synthetic title", tr.Title)
+	require.Equal(t, "/w/2965-x", tr.Cwd)
+	require.Equal(t, "local", tr.Source)
+	require.Equal(t, at(4), tr.Started)
+	require.Equal(t, at(11), tr.Ended)
+	require.Equal(t, []string{"synthetic/model-a"}, tr.Models)
+	require.Len(t, tr.SourceSHA256, 64)
+}
+
+func TestReadSourceSHA256(t *testing.T) {
+	data := conversation(t)
+	tr, err := read(t, data)
+	require.NoError(t, err)
+	// sha256 of the bytes, computed independently.
+	sum := sha256.Sum256(data)
+	require.Equal(t, hex.EncodeToString(sum[:]), tr.SourceSHA256)
+}
+
+func TestReadSkillWithoutArgs(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		customMessage("s1", "", 1, "skill-prompt", "user", rec{"name": "brainstorming", "path": "/skills/b.md", "prompt": "SKILL BODY"}),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{{Who: "You", At: at(1), Text: "invoked brainstorming"}}, tr.Turns)
+}
+
+func TestReadUnknownUserCustomMessageFails(t *testing.T) {
+	_, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		customMessage("x1", "u1", 2, "mystery-kind", "user", nil),
+	))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "mystery-kind")
+	require.Contains(t, err.Error(), "line 3")
+}
+
+func TestReadMergesAgentTexts(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("first"), toolCall("read")),
+		toolResult("r1", "a1", 3),
+		assistant("a2", "r1", 4, "synthetic/model-a", text("second")),
+		user("u2", "a2", 5, "thanks"),
+		assistant("a3", "u2", 6, "synthetic/model-a", text("third")),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(2), Text: "first\n\nsecond"},
+		{Who: "You", At: at(5), Text: "thanks"},
+		{Who: "Agent", At: at(6), Text: "third"},
+	}, tr.Turns)
+}
+
+func TestReadModelsFromKeptRepliesOnly(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		modelUsage("mu1", "u1", 2, "synthetic/side", "cache-warm"),
+		assistant("a1", "mu1", 3, "synthetic/tools-only", toolCall("read")),
+		toolResult("r1", "a1", 4),
+		assistant("a2", "r1", 5, "synthetic/model-b", text("one")),
+		user("u2", "a2", 6, "again"),
+		assistant("a3", "u2", 7, "synthetic/model-a", text("two")),
+		user("u3", "a3", 8, "more"),
+		assistant("a4", "u3", 9, "synthetic/model-b", text("three")),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []string{"synthetic/model-b", "synthetic/model-a"}, tr.Models)
+}
+
+func TestReadAbandonedBranch(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		modelChange("m1", 1),
+		user("u1", "m1", 2, "hi"),
+		assistant("a1", "u1", 3, "synthetic/model-a", text("hello")),
+		user("u2", "a1", 4, "propose something"),
+		assistant("a2", "u2", 5, "synthetic/model-a", text("earlier proposal")),
+		// rewind: u3 re-parents onto a1, abandoning u2/a2.
+		user("u3", "a1", 6, "propose something else"),
+		assistant("a3", "u3", 7, "synthetic/model-a", text("later proposal")),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(2), Text: "hi"},
+		{Who: "Agent", At: at(3), Text: "hello"},
+		{Who: "You", At: at(6), Text: "propose something else"},
+		{Who: "Agent", At: at(7), Text: "later proposal"},
+	}, tr.Turns)
+	require.Equal(t, []transcript.Branch{{
+		After: at(3),
+		Turns: []transcript.Turn{
+			{Who: "You", At: at(4), Text: "propose something"},
+			{Who: "Agent", At: at(5), Text: "earlier proposal"},
+		},
+	}}, tr.Abandoned)
+	require.Equal(t, at(2), tr.Started)
+	require.Equal(t, at(7), tr.Ended)
+}
+
+func TestReadAbandonedBranchWithoutKeptTurnsIsDropped(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", toolCall("read")),
+		toolResult("r1", "a1", 3),
+		assistant("a2", "u1", 4, "synthetic/model-a", text("reply")),
+	))
+	require.NoError(t, err)
+	require.Empty(t, tr.Abandoned)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(4), Text: "reply"},
+	}, tr.Turns)
+}
+
+func TestReadFirstPromptRewound(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		modelChange("m1", 1),
+		user("u1", "m1", 2, "first try"),
+		user("u2", "m1", 3, "second try"),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{{Who: "You", At: at(3), Text: "second try"}}, tr.Turns)
+	// No turn before the split: After is the record it split off from.
+	require.Equal(t, []transcript.Branch{{After: at(1), Turns: []transcript.Turn{{Who: "You", At: at(2), Text: "first try"}}}}, tr.Abandoned)
+}
+
+func TestReadTruncatedLastLine(t *testing.T) {
+	data := jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("answer")),
+	)
+	data = append(data, []byte(`{"type":"message","id":"u2","parentId":"a1","timest`)...)
+	tr, err := read(t, data)
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(2), Text: "answer"},
+	}, tr.Turns)
+}
+
+func TestReadMalformedLineFails(t *testing.T) {
+	data := jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"))
+	data = append(data, []byte("{not json\n")...)
+	data = append(data, jsonl(t, user("u2", "u1", 2, "again"))...)
+	_, err := read(t, data)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "line 3")
+}
+
+func TestReadMalformedLastLineWithNewlineFails(t *testing.T) {
+	data := jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"))
+	data = append(data, []byte("{not json\n")...)
+	_, err := read(t, data)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "line 3")
+}
+
+func TestReadNoTurns(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		title("t"),
+		header("/w/2965-x"),
+		modelChange("m1", 1),
+		custom("c1", "m1", 2, "date-cwd-reminder"),
+	))
+	require.NoError(t, err)
+	require.Empty(t, tr.Turns)
+	require.Empty(t, tr.Abandoned)
+	require.Equal(t, "sess-0001", tr.ID)
+}
