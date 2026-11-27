@@ -90,33 +90,46 @@ copy of a beam workspace's sessions is exactly that:
 type Harness interface {
 	Name() string // "omp"
 	// Find lists the sessions in the harness's local home whose working
-	// directory is worktree or below it.
+	// directory is worktree or below it. It returns every match even when
+	// err != nil: per-file problems come back as a *FindError.
 	Find(ctx context.Context, worktree string) ([]SessionRef, error)
 	// Imported lists every session in a copied session directory.
-	Imported(fsys fs.FS) ([]SessionRef, error)
-	// Read returns the conversation of one session.
+	Imported(fsys fs.FS, source string) ([]SessionRef, error)
+	// Read returns the conversation of one session. Its errors start with
+	// ref.Name.
 	Read(ref SessionRef) (Transcript, error)
 }
 
 type SessionRef struct {
 	FS     fs.FS  // where the file is: the local home, or the import
 	Path   string // path within FS
-	Source string // "local" or "import:<path>"
+	Source string // "local" or "import:<absolute path>"
+	Name   string // for people: the absolute path, or "<source>:<entry>"
 }
 
+// FindError holds Find's per-file problems: Failed ones count as failures,
+// Skipped ones are notes (their owner can't be known).
+type FindError struct{ Failed, Skipped []error }
+
 type Transcript struct {
-	ID, Title        string
-	Started, Ended   time.Time
-	Models           []string
-	Cwd              string // as the harness recorded it
-	Turns            []Turn
-	SourceSHA256     string // of the session file's bytes
+	Harness, ID, Title string
+	Started, Ended     time.Time
+	Models             []string
+	Cwd, Source        string // cwd as the harness recorded it
+	Turns              []Turn
+	Abandoned          []Branch
+	SourceSHA256       string // of the session file's bytes
 }
 
 type Turn struct {
 	Who  string // "You" or "Agent"
 	At   time.Time
 	Text string
+}
+
+type Branch struct {
+	After time.Time // the turn it split off after
+	Turns []Turn
 }
 ```
 
