@@ -139,11 +139,23 @@ func canonical(p string) (string, error) {
 }
 
 // dirPrefix is omp's directory name for the canonical worktree wt, without
-// any trailing marker: "-" plus the path relative to $HOME for a path in
-// $HOME, "--" plus the absolute path otherwise, with "/" and ":" as "-".
-// A session directory belongs to wt or below it when its name is the prefix
-// or starts with the prefix and "-".
+// any trailing marker: "-tmp-" plus the path relative to the system temp
+// directory for a path under it, else "-" plus the path relative to $HOME
+// for a path in $HOME, else "--" plus the absolute path, with "/" and ":"
+// as "-". A session directory belongs to wt or below it when its name is
+// the prefix or starts with the prefix and "-".
 func dirPrefix(wt string) (string, error) {
+	encode := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace
+	tmp, err := canonical(os.TempDir())
+	if err != nil {
+		return "", err
+	}
+	if rel, ok := within(tmp, wt); ok {
+		if rel == "" {
+			return "-tmp", nil
+		}
+		return "-tmp-" + encode(rel), nil
+	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -152,15 +164,23 @@ func dirPrefix(wt string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	encode := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace
-	rel, err := filepath.Rel(home, wt)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		if rel == "." {
-			return "-", nil
-		}
+	if rel, ok := within(home, wt); ok {
 		return "-" + encode(rel), nil
 	}
 	return "--" + encode(strings.TrimPrefix(wt, string(filepath.Separator))), nil
+}
+
+// within returns p relative to base ("" for base itself) when p is base or
+// below it.
+func within(base, p string) (string, bool) {
+	rel, err := filepath.Rel(base, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	if rel == "." {
+		return "", true
+	}
+	return rel, true
 }
 
 // headerCwd returns the cwd of the file's "session" record. ok is false when
@@ -205,6 +225,9 @@ type envelope struct {
 	ID        string `json:"id"`
 	ParentID  string `json:"parentId"`
 	Timestamp string `json:"timestamp"`
+	// ActiveLeafID, on the last record, names the session's leaf: a string
+	// id, or null for an empty main path.
+	ActiveLeafID json.RawMessage `json:"activeLeafId"`
 }
 
 // node is one record in the id/parentId tree.
@@ -237,6 +260,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	var nodes []*node
 	sawHeader := false
 	lines := bytes.Split(data, []byte("\n"))
+	var lastLeaf json.RawMessage // activeLeafId of the last id-bearing record
 	for i, line := range lines {
 		n := i + 1
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -273,6 +297,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 			continue
 		}
 		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes)}
+		lastLeaf = env.ActiveLeafID
 		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
 			nd.at = t.UTC()
 		}
@@ -320,7 +345,10 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	}
 
 	claimed := map[*node]bool{}
-	mainPath := ancestry(nodes[len(nodes)-1])
+	mainPath, err := mainPathOf(nodes[len(nodes)-1], lastLeaf, byID, ancestry)
+	if err != nil {
+		return transcript.Transcript{}, fmt.Errorf("read omp session %s: %w", ref.Path, err)
+	}
 	for _, nd := range mainPath {
 		claimed[nd] = true
 	}
@@ -430,68 +458,128 @@ func turnOf(typ string, line []byte) (text, who, model string, err error) {
 		default:
 			return "", "", "", nil
 		}
-		text, err := textParts(r.Message.Content)
+		text, err := contentText(r.Message.Content, who == you)
 		if err != nil || strings.TrimSpace(text) == "" {
 			return "", "", "", err
 		}
 		return text, who, model, nil
 	case "custom_message":
 		var r struct {
-			Details struct {
-				Name string `json:"name"`
-				Args string `json:"args"`
-			} `json:"details"`
-		}
-		var head struct {
-			CustomType  string `json:"customType"`
-			Attribution string `json:"attribution"`
-		}
-		if err := json.Unmarshal(line, &head); err != nil {
-			return "", "", "", err
-		}
-		if head.Attribution != "user" {
-			return "", "", "", nil
-		}
-		if head.CustomType != "skill-prompt" {
-			return "", "", "", fmt.Errorf("user custom_message of unknown customType %q", head.CustomType)
+			CustomType  string          `json:"customType"`
+			Attribution string          `json:"attribution"`
+			Display     *bool           `json:"display"`
+			Content     json.RawMessage `json:"content"`
+			Details     json.RawMessage `json:"details"`
 		}
 		if err := json.Unmarshal(line, &r); err != nil {
 			return "", "", "", err
 		}
-		text := "invoked " + r.Details.Name
-		if r.Details.Args != "" {
-			text += ": " + r.Details.Args
+		// Agent-attributed records, omp's hidden companions to a user
+		// message, and another agent's collab prompt aren't mine.
+		if r.Attribution != "user" || (r.Display != nil && !*r.Display) || r.CustomType == "collab-prompt" {
+			return "", "", "", nil
 		}
-		return text, you, "", nil
+		if r.CustomType != "skill-prompt" {
+			return "", "", "", fmt.Errorf("user custom_message of unknown customType %q", r.CustomType)
+		}
+		var details struct {
+			Name string `json:"name"`
+			Args string `json:"args"`
+		}
+		if len(r.Details) > 0 {
+			if err := json.Unmarshal(r.Details, &details); err != nil {
+				return "", "", "", fmt.Errorf("skill-prompt details: %w", err)
+			}
+		}
+		parts := []string{"invoked " + details.Name}
+		if details.Args != "" {
+			parts[0] += ": " + details.Args
+		}
+		// The skill body is a known file; only attached images are kept.
+		images, err := imageParts(r.Content)
+		if err != nil {
+			return "", "", "", err
+		}
+		return strings.Join(append(parts, images...), "\n\n"), you, "", nil
 	}
 	return "", "", "", nil
 }
 
-// textParts joins a message content's text parts; content is either a
-// string or a list of typed parts.
-func textParts(content json.RawMessage) (string, error) {
-	if len(content) == 0 || string(content) == "null" {
-		return "", nil
+// mainPathOf finds the session's leaf the way omp does, from the last
+// id-bearing record: its activeLeafId when that's a string, an empty path
+// when it's null, else the record itself. It returns the root-to-leaf path.
+func mainPathOf(last *node, activeLeaf json.RawMessage, byID map[string]*node, ancestry func(*node) []*node) ([]*node, error) {
+	leaf := last
+	switch s := strings.TrimSpace(string(activeLeaf)); {
+	case s == "null":
+		return nil, nil
+	case strings.HasPrefix(s, `"`):
+		var id string
+		if err := json.Unmarshal(activeLeaf, &id); err != nil {
+			return nil, fmt.Errorf("activeLeafId: %w", err)
+		}
+		var ok bool
+		if leaf, ok = byID[id]; !ok {
+			return nil, fmt.Errorf("activeLeafId %q names no record", id)
+		}
 	}
-	if content[0] == '"' {
-		var s string
-		err := json.Unmarshal(content, &s)
-		return s, err
+	return ancestry(leaf), nil
+}
+
+type part struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// decodeParts reads a content that's either a string (one text part) or a
+// list of typed parts.
+func decodeParts(content json.RawMessage) ([]part, error) {
+	s := strings.TrimSpace(string(content))
+	if s == "" || s == "null" {
+		return nil, nil
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
+	if strings.HasPrefix(s, `"`) {
+		var text string
+		err := json.Unmarshal(content, &text)
+		return []part{{Type: "text", Text: text}}, err
 	}
-	if err := json.Unmarshal(content, &parts); err != nil {
+	var parts []part
+	err := json.Unmarshal(content, &parts)
+	return parts, err
+}
+
+// contentText joins a message's text parts, in order, by blank lines; with
+// images, each image part counts as the text "[image]".
+func contentText(content json.RawMessage, images bool) (string, error) {
+	parts, err := decodeParts(content)
+	if err != nil {
 		return "", err
 	}
 	var texts []string
 	for _, p := range parts {
-		if p.Type == "text" && strings.TrimSpace(p.Text) != "" {
+		switch {
+		case p.Type == "text" && strings.TrimSpace(p.Text) != "":
 			texts = append(texts, p.Text)
+		case p.Type == "image" && images:
+			texts = append(texts, "[image]")
 		}
 	}
 	return strings.Join(texts, "\n\n"), nil
+}
+
+// imageParts is an "[image]" for each image part of content.
+func imageParts(content json.RawMessage) ([]string, error) {
+	parts, err := decodeParts(content)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range parts {
+		if p.Type == "image" {
+			out = append(out, "[image]")
+		}
+	}
+	return out, nil
 }
 
 func reverse(s []*node) {

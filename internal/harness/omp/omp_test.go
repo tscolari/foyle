@@ -174,6 +174,7 @@ func TestFindOutsideHome(t *testing.T) {
 func TestFindResolvesSymlinks(t *testing.T) {
 	userHome := t.TempDir() // on macOS itself behind the /var -> /private/var link
 	t.Setenv("HOME", userHome)
+	t.Setenv("TMPDIR", "/no-such-tmp") // userHome is under the real temp root
 	real, err := filepath.EvalSymlinks(userHome)
 	require.NoError(t, err)
 	wt := filepath.Join(real, "work", "2965-x")
@@ -434,4 +435,124 @@ func TestReadNoTurns(t *testing.T) {
 	require.Empty(t, tr.Turns)
 	require.Empty(t, tr.Abandoned)
 	require.Equal(t, "sess-0001", tr.ID)
+}
+
+func TestFindUnderTempDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("HOME", "/w")
+	canonTmp, err := filepath.EvalSymlinks(tmp)
+	require.NoError(t, err)
+	wt := filepath.Join(canonTmp, "2965-x")
+	require.NoError(t, os.MkdirAll(wt, 0o700))
+
+	home := t.TempDir()
+	session(t, home, "-tmp-2965-x", "a.jsonl", wt)
+	session(t, home, "-tmp-2965-x-internal", "b.jsonl", filepath.Join(wt, "internal"))
+	session(t, home, "-tmp-2965-x-v2", "c.jsonl", wt+"-v2")
+
+	refs, err := omp.New(home).Find(t.Context(), filepath.Join(tmp, "2965-x"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"-tmp-2965-x/a.jsonl", "-tmp-2965-x-internal/b.jsonl"}, paths(refs))
+}
+
+func TestReadLeafFromActiveLeafID(t *testing.T) {
+	side := modelUsage("mu1", "a1", 5, "synthetic/side", "recap")
+	side["activeLeafId"] = "a2"
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
+		user("u2", "a1", 3, "more"),
+		assistant("a2", "u2", 4, "synthetic/model-a", text("final reply")),
+		side,
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(2), Text: "hello"},
+		{Who: "You", At: at(3), Text: "more"},
+		{Who: "Agent", At: at(4), Text: "final reply"},
+	}, tr.Turns)
+	require.Empty(t, tr.Abandoned)
+}
+
+func TestReadNullActiveLeafID(t *testing.T) {
+	side := modelUsage("mu1", "a1", 3, "synthetic/side", "title")
+	side["activeLeafId"] = nil
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
+		side,
+	))
+	require.NoError(t, err)
+	require.Empty(t, tr.Turns)
+}
+
+func TestReadHiddenUserCompanionsAndCollabDropped(t *testing.T) {
+	notice := customMessage("x1", "u1", 2, "ultrathink-notice", "user", nil)
+	notice["display"] = false
+	img := customMessage("x2", "x1", 3, "image-attachment", "user", nil)
+	img["display"] = false
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		notice,
+		img,
+		customMessage("x3", "x2", 4, "collab-prompt", "user", nil),
+		assistant("a1", "x3", 5, "synthetic/model-a", text("answer")),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(5), Text: "answer"},
+	}, tr.Turns)
+}
+
+func TestReadImageParts(t *testing.T) {
+	image := rec{"type": "image", "data": "AAAA", "mimeType": "image/png"}
+	skill := customMessage("s1", "u2", 4, "skill-prompt", "user", rec{"name": "review", "args": "this", "prompt": "SKILL BODY"})
+	skill["content"] = []rec{text("SKILL BODY"), image}
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		message("u1", "", 1, "user", "", text("look"), image),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("seen")),
+		message("u2", "a1", 3, "user", "", image),
+		skill,
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "look\n\n[image]"},
+		{Who: "Agent", At: at(2), Text: "seen"},
+		{Who: "You", At: at(3), Text: "[image]"},
+		{Who: "You", At: at(4), Text: "invoked review: this\n\n[image]"},
+	}, tr.Turns)
+}
+
+func TestReadBranchSummaryKeepsTree(t *testing.T) {
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
+		rec{"type": "branch_summary", "id": "b1", "parentId": "a1", "timestamp": ts(3), "summary": "summary text", "fromId": "a1"},
+		user("u2", "b1", 4, "next"),
+		assistant("a2", "u2", 5, "synthetic/model-a", text("done")),
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(2), Text: "hello"},
+		{Who: "You", At: at(4), Text: "next"},
+		{Who: "Agent", At: at(5), Text: "done"},
+	}, tr.Turns)
+	require.Empty(t, tr.Abandoned)
+}
+
+func TestReadUnknownActiveLeafIDFails(t *testing.T) {
+	side := modelUsage("mu1", "u1", 2, "synthetic/side", "title")
+	side["activeLeafId"] = "missing"
+	_, err := read(t, jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"), side))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "missing")
 }
