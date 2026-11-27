@@ -75,7 +75,7 @@ foyle archive [--worktree <dir>] [--repo <name>] [--branch <name>] [--ticket <id
 | `--worktree` | `git rev-parse --show-toplevel` in the current directory |
 | `--repo` | the basename of the main repository (the parent of `git rev-parse --path-format=absolute --git-common-dir`) |
 | `--branch` | the worktree's current branch |
-| `--ticket` | the branch's second segment when it has three or more (`me/2965/rotation-internals` → `2965`, worktool's naming); otherwise foyle refuses and asks for `--ticket` *(my call)* |
+| `--ticket` | the branch's second segment when it has three or more (`me/1234/fix-cache` → `1234`, worktool's naming); otherwise foyle refuses and asks for `--ticket` *(my call)* |
 | `--dest` | `dest` in `~/.config/foyle/config` (one `key=value` per line, `~` expanded); with neither, foyle refuses |
 
 `--import omp=<path>` adds sessions copied from somewhere else, as a directory
@@ -127,11 +127,11 @@ rerun check and the output.
 
 - **Find:** session files are `~/.omp/agent/sessions/<dir>/*.jsonl`, where
   `<dir>` is the working directory relative to `$HOME` with `/` turned into
-  `-` (`-Workspace-inflight-2965-rotation-internals`). The encoding can't tell
+  `-` (`-work-1234-fix-cache` for `~/work/1234-fix-cache`). The encoding can't tell
   `-` from `/`, so the directory name is only a prefix filter. A session
   belongs to the worktree when the `cwd` in its `type: "session"` header
   record is the worktree or a path below it (`worktree + "/"`). That keeps
-  `…-internals` and `…-internals-v2` apart. Subdirectories next to session
+  `…-fix-cache` and `…-fix-cache-v2` apart. Subdirectories next to session
   files hold subagent transcripts and are skipped.
 - **Read: what's kept** *(decided)*. Only what I said or asked for, and the
   agent's text replies:
@@ -175,13 +175,13 @@ the frontmatter says which workspace a file came from. My hook links to
 ```markdown
 ---
 harness: omp
-session: 01a21850-6912-74b4-a1ca-97a295cbc8f2
-title: "CA: Check GetCertAuthority invalid CA handling"
-repo: teleport
-ticket: "2965"
-workspace: 2965-rotation-internals
-branch: me/2965/rotation-internals
-cwd: /Users/me/Workspace/inflight/2965-rotation-internals
+session: <session id>
+title: "Fix the cache eviction"
+repo: app
+ticket: "1234"
+workspace: 1234-fix-cache
+branch: me/1234/fix-cache
+cwd: ~/work/1234-fix-cache
 source: local
 started: 2026-11-26T14:44:12Z
 ended: 2026-11-26T16:10:03Z
