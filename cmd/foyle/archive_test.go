@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -86,9 +87,19 @@ func sessionJSONL(t *testing.T, id, cwd string, at ...int) []byte {
 	return buf.Bytes()
 }
 
-// ompDir is omp's session directory for a cwd outside HOME.
+// ompDir is omp's own session directory for a canonical cwd outside HOME:
+// "-tmp-<rel>" inside the temp dir, "--<abs>--" anywhere else, with "/" as
+// "-". Where t.TempDir lands relative to os.TempDir differs by platform.
 func (f *fixture) ompDir(cwd string) string {
-	name := "--" + strings.ReplaceAll(strings.TrimPrefix(cwd, "/"), "/", "-")
+	encode := strings.NewReplacer("/", "-").Replace
+	name := "--" + encode(strings.TrimPrefix(cwd, "/")) + "--"
+	tmp, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil {
+		tmp = filepath.Clean(os.TempDir())
+	}
+	if rel, err := filepath.Rel(tmp, cwd); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		name = "-tmp-" + encode(rel)
+	}
 	return filepath.Join(f.omp, "agent", "sessions", name)
 }
 
@@ -534,4 +545,40 @@ func TestArchiveWorktreeGoneNeedsRepo(t *testing.T) {
 	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--branch", "me/2965/rotation")
 	require.Equal(t, 1, r.code)
 	require.Contains(t, r.stderr, "repo name")
+}
+
+func runArchiveCtx(ctx context.Context, args ...string) result {
+	var out, errb bytes.Buffer
+	code := run(ctx, append([]string{"archive"}, args...), &out, &errb)
+	return result{stdout: out.String(), stderr: errb.String(), code: code}
+}
+
+// A cancelled run stops, and --force doesn't turn that into success.
+func TestArchiveCancelledIsFatalUnderForce(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.local(t, f.wt, "s2.jsonl", corruptHeader)
+	t.Chdir(f.wt)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	r := runArchiveCtx(ctx, "--dest", f.dest, "--force")
+	require.Equal(t, 1, r.code)
+	require.Equal(t, "context canceled\n", r.stderr)
+	require.Empty(t, r.stdout)
+	require.NoDirExists(t, f.dest)
+}
+
+// A signal's cancel cause sets the exit code to 128 plus the signal number.
+func TestArchiveInterruptedExitCode(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(interrupted{os.Interrupt})
+
+	r := runArchiveCtx(ctx, "--dest", f.dest, "--force")
+	require.Equal(t, 130, r.code)
+	require.Equal(t, "interrupted: interrupt\n", r.stderr)
+	require.NoDirExists(t, f.dest)
 }

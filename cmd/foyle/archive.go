@@ -54,15 +54,21 @@ func newArchiveCmd() *cobra.Command {
 }
 
 // run archives and reports. Every failure after flag parsing is reported on
-// stderr; with --force as a warning and exit 0, otherwise exit 1.
+// stderr; with --force as a warning and exit 0, otherwise exit 1. A cancelled
+// context (Ctrl-C, SIGTERM) means stop: it's fatal even with --force, and the
+// failures so far are reported as plain errors.
 func (o *archiveOpts) run(ctx context.Context, stdout, stderr io.Writer) error {
 	failures := o.archive(ctx, stdout, stderr)
+	cancelled := ctx.Err() != nil
 	for _, err := range failures {
-		if o.force {
+		if o.force && !cancelled {
 			fmt.Fprintf(stderr, "warning: %v\n", err)
 		} else {
 			fmt.Fprintln(stderr, err)
 		}
+	}
+	if cancelled {
+		return context.Cause(ctx)
 	}
 	if len(failures) > 0 && !o.force {
 		return errReported
@@ -80,6 +86,8 @@ type session struct {
 // nothing to do (no destination, the ticket refusal) ends it with nothing
 // printed on stdout; the others are per item, and every writable session is
 // still written. Files Find skipped are noted on stderr and never fail.
+// When ctx is cancelled it stops early, without a summary; run makes that
+// fatal.
 func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []error {
 	h, err := ompHarness()
 	if err != nil {
@@ -101,6 +109,9 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 
 	var failures []error
 	refs, err := h.Find(ctx, worktree)
+	if ctx.Err() != nil {
+		return nil
+	}
 	var fe *harness.FindError
 	switch {
 	case errors.As(err, &fe):
@@ -135,8 +146,8 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 	byID := map[string]int{}
 	skipped := 0
 	for _, ref := range refs {
-		if err := ctx.Err(); err != nil {
-			return append(failures, err)
+		if ctx.Err() != nil {
+			return failures
 		}
 		t, err := h.Read(ref)
 		if err != nil {
@@ -164,6 +175,9 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 	meta.Archived = time.Now().UTC()
 	counts := map[archive.Result]int{}
 	for _, s := range kept {
+		if ctx.Err() != nil {
+			return failures
+		}
 		path, res, err := archive.Write(dest, meta, s.t, o.dryRun)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: archive: %w", s.ref.Name, err))
