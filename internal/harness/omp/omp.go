@@ -148,17 +148,27 @@ func sessionFiles(fsys fs.FS, dir string) ([]string, error) {
 	return out, nil
 }
 
-// canonical returns p absolute and cleaned, with symlinks resolved when p
-// exists.
+// canonical returns p absolute and cleaned, with symlinks resolved. For a
+// path that doesn't exist (a deleted worktree), the longest existing
+// ancestor is resolved and the rest appended, so /tmp/gone still becomes
+// /private/tmp/gone on macOS.
 func canonical(p string) (string, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved, nil
+	dir, rest := abs, ""
+	for {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(resolved, rest), nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return abs, nil
+		}
+		rest = filepath.Join(filepath.Base(dir), rest)
+		dir = parent
 	}
-	return abs, nil
 }
 
 // dirPrefix returns omp's directory name for the canonical worktree wt

@@ -192,6 +192,35 @@ func TestFindResolvesSymlinks(t *testing.T) {
 	require.Equal(t, []string{"-work-2965-x/a.jsonl", "-work-2965-x/b.jsonl"}, paths(refs))
 }
 
+// A worktree deleted after its sessions were recorded, reached through a
+// symlinked parent, still resolves through its longest existing ancestor.
+func TestFindDeletedWorktreeUnderSymlink(t *testing.T) {
+	for name, recordVia := range map[string]bool{"cwd resolved": false, "cwd via link": true} {
+		t.Run(name, func(t *testing.T) {
+			userHome := t.TempDir()
+			t.Setenv("HOME", userHome)
+			t.Setenv("TMPDIR", "/no-such-tmp")
+			real, err := filepath.EvalSymlinks(userHome)
+			require.NoError(t, err)
+			require.NoError(t, os.MkdirAll(filepath.Join(real, "work"), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(real, "work"), filepath.Join(real, "link")))
+			wt := filepath.Join(real, "work", "2965-x") // never created: deleted
+			cwd := wt
+			if recordVia {
+				cwd = filepath.Join(userHome, "link", "2965-x")
+			}
+
+			home := t.TempDir()
+			session(t, home, "-work-2965-x", "a.jsonl", cwd)
+			session(t, home, "-work-2965-x-v2", "c.jsonl", wt+"-v2")
+
+			refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "2965-x"))
+			require.NoError(t, err)
+			require.Equal(t, []string{"-work-2965-x/a.jsonl"}, paths(refs))
+		})
+	}
+}
+
 func TestFindSkipsSubagentDirs(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
