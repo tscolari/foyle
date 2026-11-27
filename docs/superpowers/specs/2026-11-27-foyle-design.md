@@ -125,9 +125,11 @@ rerun check and the output.
 
 ### omp
 
-- **Find:** session files are `~/.omp/agent/sessions/<dir>/*.jsonl`, where
-  `<dir>` is the working directory relative to `$HOME` with `/` turned into
-  `-` (`-work-1234-fix-cache` for `~/work/1234-fix-cache`). The encoding can't tell
+- **Find:** session files are `~/.omp/agent/sessions/<dir>/*.jsonl`. For a
+  working directory under the system temp directory, `<dir>` is `-tmp-` plus
+  the path relative to it. Otherwise it's the path relative to `$HOME` with
+  `/` turned into `-` (`-work-1234-fix-cache` for `~/work/1234-fix-cache`),
+  or `--<absolute path>--` outside `$HOME`. The encoding can't tell
   `-` from `/`, so the directory name is only a prefix filter. A session
   belongs to the worktree when the `cwd` in its `type: "session"` header
   record is the worktree or a path below it (`worktree + "/"`). That keeps
@@ -138,24 +140,33 @@ rerun check and the output.
 
   | record | becomes |
   |---|---|
-  | `type: "message"`, `role: "user"`: its `text` parts | a **You** turn |
+  | `type: "message"`, `role: "user"`: its `text` parts, plus `[image]` for each `image` part | a **You** turn |
   | `type: "custom_message"`, `customType: "skill-prompt"`, `attribution: "user"` | a **You** turn: `invoked <details.name>: <details.args>`; the skill's body (`details.prompt`) is left out, because it's a known file and adds nothing to the record |
   | `type: "message"`, `role: "assistant"`: its `text` parts | an **Agent** turn |
 
   Everything else is dropped: `thinking` and `toolCall` parts, tool results,
   agent-attributed `custom_message` records (background-job results,
   plan-mode context, nudges), `role: "developer"` and `role: "custom"`
-  messages, `custom` records (reminders, prompt digests) and `model_usage`.
-  An unknown record type is dropped too, but a `custom_message` with
-  `attribution: "user"` and an unknown `customType` is an error. That's text
-  I may have written, and foyle shouldn't silently lose it.
+  messages, `bashExecution` (my `!cmd` runs), `custom` records (reminders,
+  prompt digests), `branch_summary` and `model_usage`. User-attributed
+  `custom_message` records with `display: false` are dropped too: omp marks
+  its own companions to my messages that way (`<keyword>-notice`,
+  `image-attachment`, `image-attachment-description`). So is `collab-prompt`,
+  which is another agent's prompt, not mine *(my call)*. An unknown record
+  type is dropped, but a displayed user-attributed `custom_message` of an
+  unknown `customType` is an error. That's text I may have written, and
+  foyle shouldn't silently lose it.
 - **Branches** *(my call)*. Records form a tree through `id`/`parentId`, and
   a rewind leaves an abandoned branch in the file. The main body follows the
-  path from the root to the session's last record in file order. Every other
-  branch with kept turns goes, in file order, in a final "Abandoned branches"
-  section, each headed by the time and text of the turn it split off after.
-  For an audit, a proposal I rewound past can matter, so it stays, kept apart
-  from the real conversation.
+  path from the root to the session's leaf, found the way omp finds it: the
+  last id-bearing record's `activeLeafId` when that's a string, else that
+  record's own `id`; a `null` `activeLeafId` means an empty main path. Side
+  jobs (titles, recaps) write `model_usage` records that hang off earlier
+  messages, so the last record alone isn't the leaf. Every other branch with
+  kept turns goes, in file order, in a final "Abandoned branches" section,
+  each headed by the time of the turn it split off after. For an audit, a
+  proposal I rewound past can matter, so it stays, kept apart from the real
+  conversation.
 - **Models** *(my call)*: the `.model` of the assistant messages whose text
   is kept, in order of first use. `model_usage` also counts side jobs
   (titles, cache warming, predictions) on other models, which never wrote a
