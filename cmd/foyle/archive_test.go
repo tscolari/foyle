@@ -1,0 +1,415 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+// base is the synthetic sessions' clock; ts(n) is n seconds after it.
+var base = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func ts(n int) string { return base.Add(time.Duration(n) * time.Second).Format(time.RFC3339Nano) }
+
+// fixture is a temp git repo <root>/app on main with a linked worktree
+// <root>/wt on me/2965/rotation, an empty HOME, an omp home given through
+// FOYLE_OMP_HOME, and a destination that doesn't exist yet.
+type fixture struct {
+	root, app, wt, home, omp, dest string
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	f := &fixture{
+		root: root,
+		app:  filepath.Join(root, "app"),
+		wt:   filepath.Join(root, "wt"),
+		home: filepath.Join(root, "home"),
+		omp:  filepath.Join(root, "omp"),
+		dest: filepath.Join(root, "dest"),
+	}
+	require.NoError(t, os.Mkdir(f.home, 0o755))
+	t.Setenv("HOME", f.home)
+	t.Setenv("FOYLE_OMP_HOME", f.omp)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+
+	require.NoError(t, os.Mkdir(f.app, 0o755))
+	f.git(t, f.app, "init", "-q", "-b", "main")
+	f.git(t, f.app, "commit", "-q", "--allow-empty", "-m", "init")
+	f.git(t, f.app, "worktree", "add", "-q", "-b", "me/2965/rotation", f.wt)
+	require.NoError(t, os.Mkdir(filepath.Join(f.wt, "internal"), 0o755))
+	return f
+}
+
+func (f *fixture) git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=foyle test", "-c", "user.email=test@users.noreply.github.com"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, out)
+}
+
+// sessionJSONL is an omp session with id, recorded in cwd, with one exchange
+// per entry of at: a user message at at[i] seconds and a reply a second later.
+func sessionJSONL(t *testing.T, id, cwd string, at ...int) []byte {
+	t.Helper()
+	recs := []map[string]any{{"type": "session", "version": 3, "id": id, "timestamp": ts(0), "cwd": cwd}}
+	parent := any(nil)
+	for i, n := range at {
+		for j, role := range []string{"user", "assistant"} {
+			rid := id + "-" + string(rune('a'+i)) + string(rune('0'+j))
+			msg := map[string]any{"role": role, "content": []map[string]any{{"type": "text", "text": role + " text"}}}
+			if role == "assistant" {
+				msg["model"] = "synthetic-model"
+			}
+			recs = append(recs, map[string]any{"type": "message", "id": rid, "parentId": parent, "timestamp": ts(n + j), "message": msg})
+			parent = rid
+		}
+	}
+	var buf bytes.Buffer
+	for _, r := range recs {
+		line, err := json.Marshal(r)
+		require.NoError(t, err)
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	return buf.Bytes()
+}
+
+// ompDir is omp's session directory for a cwd outside HOME.
+func (f *fixture) ompDir(cwd string) string {
+	name := "--" + strings.ReplaceAll(strings.TrimPrefix(cwd, "/"), "/", "-")
+	return filepath.Join(f.omp, "agent", "sessions", name)
+}
+
+// local writes a session file into the omp home's directory for cwd.
+func (f *fixture) local(t *testing.T, cwd, file string, data []byte) {
+	t.Helper()
+	dir := f.ompDir(cwd)
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, file), data, 0o644))
+}
+
+// tarOf writes a tar holding the given files at the top level and returns
+// its path.
+func (f *fixture) tarOf(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for name, data := range files {
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data)), Typeflag: tar.TypeReg}))
+		_, err := tw.Write(data)
+		require.NoError(t, err)
+	}
+	require.NoError(t, tw.Close())
+	p := filepath.Join(f.root, "omp-sessions.tar")
+	require.NoError(t, os.WriteFile(p, buf.Bytes(), 0o644))
+	return p
+}
+
+// archiveFile is the path a session started 10s after base gets for ticket.
+func (f *fixture) archiveFile(ticket, id string) string {
+	return filepath.Join(f.dest, "app", ticket, "2026-01-02T03-04-15Z-omp-"+id+".md")
+}
+
+type result struct {
+	stdout, stderr string
+	code           int
+}
+
+func runArchive(t *testing.T, args ...string) result {
+	t.Helper()
+	var out, errb bytes.Buffer
+	code := run(t.Context(), append([]string{"archive"}, args...), &out, &errb)
+	return result{stdout: out.String(), stderr: errb.String(), code: code}
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	data, err := os.ReadFile(p)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestArchiveWritesSessions(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	want := f.archiveFile("2965", "sess-0001")
+	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+	require.Empty(t, r.stderr)
+
+	got := readFile(t, want)
+	require.Contains(t, got, "\nrepo: app\n")
+	require.Contains(t, got, "\nticket: \"2965\"\n")
+	require.Contains(t, got, "\nworkspace: wt\n")
+	require.Contains(t, got, "\nbranch: me/2965/rotation\n")
+	require.Contains(t, got, "\nsource: local\n")
+	require.Contains(t, got, "\nfoyle: "+version+"\n")
+}
+
+func TestArchiveRerunUnchanged(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	require.Equal(t, 0, runArchive(t, "--dest", f.dest).code)
+	before := readFile(t, f.archiveFile("2965", "sess-0001"))
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped\n", r.stdout)
+	require.Equal(t, before, readFile(t, f.archiveFile("2965", "sess-0001")))
+
+	// The session grows: the file is rewritten.
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10, 20))
+	r = runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "updated "+f.archiveFile("2965", "sess-0001")+"\n0 written, 1 updated, 0 unchanged, 0 skipped\n", r.stdout)
+}
+
+func TestArchiveImportTar(t *testing.T) {
+	f := newFixture(t)
+	tarPath := f.tarOf(t, map[string][]byte{"s2.jsonl": sessionJSONL(t, "sess-0002", "/beam/wt", 10)})
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
+	require.Equal(t, 0, r.code, r.stderr)
+	want := f.archiveFile("2965", "sess-0002")
+	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+	require.Contains(t, readFile(t, want), "\nsource: import:"+tarPath+"\n")
+}
+
+func TestArchiveImportErrors(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--import", "claude="+f.root)
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, `unknown harness "claude"`)
+	require.NoDirExists(t, f.dest)
+
+	r = runArchive(t, "--dest", f.dest, "--import", f.root)
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, "want <harness>=<path>")
+
+	// An import that can't be opened is a failure; the rest is still written.
+	missing := filepath.Join(f.root, "missing.tar")
+	r = runArchive(t, "--dest", f.dest, "--import", "omp="+missing)
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, missing)
+	require.Contains(t, r.stdout, "wrote "+f.archiveFile("2965", "sess-0001")+"\n")
+}
+
+func TestArchiveDuplicatePrefersLater(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		localAt, importAt []int
+		wantSource, loser string
+	}{
+		{name: "import later", localAt: []int{10}, importAt: []int{10, 60}, wantSource: "import:", loser: "local"},
+		{name: "local later", localAt: []int{10, 60}, importAt: []int{10}, wantSource: "local", loser: "import:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, tc.localAt...))
+			tarPath := f.tarOf(t, map[string][]byte{"s1.jsonl": sessionJSONL(t, "sess-0001", "/beam/wt", tc.importAt...)})
+			if tc.wantSource == "import:" {
+				tc.wantSource += tarPath
+			} else {
+				tc.loser += tarPath
+			}
+			t.Chdir(f.wt)
+
+			r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
+			require.Equal(t, 0, r.code, r.stderr)
+			want := f.archiveFile("2965", "sess-0001")
+			require.Equal(t, "duplicate "+tc.loser+" sess-0001\nwrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+			require.Contains(t, readFile(t, want), "\nsource: "+tc.wantSource+"\n")
+		})
+	}
+}
+
+func TestArchiveNoSessions(t *testing.T) {
+	f := newFixture(t)
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "no sessions\n", r.stdout)
+	require.NoDirExists(t, f.dest)
+}
+
+func TestArchiveSkipsEmptySessions(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt))
+	f.local(t, f.wt, "s2.jsonl", sessionJSONL(t, "sess-0002", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0002")+"\n1 written, 0 updated, 0 unchanged, 1 skipped\n", r.stdout)
+}
+
+func TestArchiveNoDest(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t)
+	require.Equal(t, 1, r.code)
+	require.Equal(t, "no destination: pass --dest or set dest in ~/.config/foyle/config\n", r.stderr)
+	require.Empty(t, r.stdout)
+}
+
+func TestArchiveDestFromConfig(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	cfg := filepath.Join(f.home, ".config", "foyle", "config")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cfg), 0o755))
+	require.NoError(t, os.WriteFile(cfg, []byte("dest=~/archive\n"), 0o644))
+	t.Chdir(f.wt)
+
+	r := runArchive(t)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.FileExists(t, filepath.Join(f.home, "archive", "app", "2965", "2026-01-02T03-04-15Z-omp-sess-0001.md"))
+}
+
+func TestArchiveTicketRefusal(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.app, "s1.jsonl", sessionJSONL(t, "sess-0001", f.app, 10))
+	t.Chdir(f.app)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 1, r.code)
+	require.Equal(t, "cannot tell the ticket from branch main; pass --ticket\n", r.stderr)
+	require.NoDirExists(t, f.dest)
+
+	r = runArchive(t, "--dest", f.dest, "--ticket", "2965")
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Contains(t, readFile(t, f.archiveFile("2965", "sess-0001")), "\nbranch: main\n")
+}
+
+func TestArchiveUnsafeTicket(t *testing.T) {
+	for _, args := range [][]string{
+		{"--ticket", "../x"},
+		{"--ticket", ".."},
+		{"--repo", "../x"},
+		{"--repo", "."},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			f := newFixture(t)
+			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+			t.Chdir(f.wt)
+
+			r := runArchive(t, append([]string{"--dest", f.dest}, args...)...)
+			require.Equal(t, 1, r.code)
+			require.Contains(t, r.stderr, "must be a single path segment")
+			require.Empty(t, r.stdout)
+			require.NoDirExists(t, f.dest)
+			entries, err := os.ReadDir(f.root)
+			require.NoError(t, err)
+			for _, e := range entries {
+				require.Contains(t, []string{"app", "wt", "home", "omp"}, e.Name())
+			}
+		})
+	}
+}
+
+func TestArchiveUnreadableSession(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	corrupt := append(sessionJSONL(t, "sess-0002", f.wt, 10), []byte("{not json\n"+`{"type":"title","title":"t"}`+"\n")...)
+	f.local(t, f.wt, "s2.jsonl", corrupt)
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, "s2.jsonl")
+	require.NotContains(t, r.stderr, "warning:")
+	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+	require.FileExists(t, f.archiveFile("2965", "sess-0001"))
+
+	r = runArchive(t, "--dest", f.dest, "--force")
+	require.Equal(t, 0, r.code)
+	require.True(t, strings.HasPrefix(r.stderr, "warning: "), r.stderr)
+	require.Contains(t, r.stderr, "s2.jsonl")
+	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped\n", r.stdout)
+}
+
+func TestArchiveDryRun(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--dry-run")
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "would write "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+	require.NoDirExists(t, f.dest)
+}
+
+func TestArchiveFromSubdirectory(t *testing.T) {
+	f := newFixture(t)
+	sub := filepath.Join(f.wt, "internal")
+	f.local(t, sub, "s1.jsonl", sessionJSONL(t, "sess-0001", sub, 10))
+	t.Chdir(sub)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	want := f.archiveFile("2965", "sess-0001")
+	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+	require.Contains(t, readFile(t, want), "\nworkspace: wt\n")
+}
+
+// The pre-end hook may run after the worktree directory is gone: with the
+// repo and branch (or ticket) given, no git lookup is needed.
+func TestArchiveWorktreeGone(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantBranch string
+	}{
+		{name: "branch", args: []string{"--branch", "me/2965/rotation"}, wantBranch: "me/2965/rotation"},
+		{name: "ticket", args: []string{"--ticket", "2965"}, wantBranch: `""`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+			require.NoError(t, os.RemoveAll(f.wt))
+			t.Chdir(f.root)
+
+			r := runArchive(t, append([]string{"--dest", f.dest, "--worktree", f.wt, "--repo", "app"}, tc.args...)...)
+			require.Equal(t, 0, r.code, r.stderr)
+			want := f.archiveFile("2965", "sess-0001")
+			require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped\n", r.stdout)
+			got := readFile(t, want)
+			require.Contains(t, got, "\nworkspace: wt\n")
+			require.Contains(t, got, "\nbranch: "+tc.wantBranch+"\n")
+		})
+	}
+}
+
+// A gone worktree without --repo still needs git, and says so.
+func TestArchiveWorktreeGoneNeedsRepo(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, os.RemoveAll(f.wt))
+	t.Chdir(f.root)
+
+	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--branch", "me/2965/rotation")
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, "repo name")
+}
