@@ -239,10 +239,11 @@ func scanFence(open *fence, line string) *fence {
 }
 
 // headingsOutsideFences returns the "### " heading lines of body that are not
-// inside a fenced code block.
+// inside a fenced code block. "\r\n" and a bare "\r" end lines too.
 func headingsOutsideFences(body string) []string {
 	var open *fence
 	var out []string
+	body = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
 	for _, line := range strings.Split(body, "\n") {
 		if open == nil && strings.HasPrefix(line, "### ") {
 			out = append(out, line)
@@ -260,6 +261,9 @@ func TestRenderClosesOpenFence(t *testing.T) {
 		{"long tildes", "~~~~~\n~~~\nstill code", "~~~~~"},
 		{"indented opener", "   ````\ncode", "````"},
 		{"reopened", "```\na\n````\n```\nb", "```"},
+		{"crlf", "look:\r\n```go\r\nfunc x() {", "```"},
+		{"crlf trailing newline", "```\r\nopen\r\n", "```"},
+		{"bare cr", "~~~\rcode\r~~\r", "~~~"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -287,6 +291,11 @@ func TestRenderBalancedFencesUnchanged(t *testing.T) {
 		"``` a`b\nbacktick info string: not an opener",
 		"``\ntoo short",
 		"```\na\n```\n~~~\nb\n~~~~\n",
+		"```go\r\nx := 1\r\n```",
+		"```go\r\nx := 1\r\n```\r\n",
+		"~~~~\r\n~~~\r\n~~~~  \r\n",
+		"```\rx := 1\r```",
+		"```\rx := 1\r```\r",
 	} {
 		tr := sampleTranscript()
 		tr.Turns[0].Text = text
@@ -298,6 +307,7 @@ func TestRenderBalancedFencesUnchanged(t *testing.T) {
 			sep = ""
 		}
 		require.Contains(t, body, "UTC\n\n"+text+sep+"\n### Agent · ", "text %q", text)
+		require.Len(t, headingsOutsideFences(body), 2, "text %q", text)
 	}
 }
 

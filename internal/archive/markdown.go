@@ -71,9 +71,10 @@ func writeTurns(buf *bytes.Buffer, level string, turns []transcript.Turn) {
 // CommonMark: up to 3 spaces of indent, then 3 or more backticks or tildes.
 // A closer uses the same character, is at least as long and is followed by
 // nothing but spaces or tabs; a backtick opener's info string has no backtick.
+// Lines end at "\n", "\r\n" or a bare "\r"; blank lines never matter here.
 func openFence(text string) string {
 	open := ""
-	for line := range strings.SplitSeq(text, "\n") {
+	for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		rest := strings.TrimLeft(line, " ")
 		if len(line)-len(rest) > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
 			continue
