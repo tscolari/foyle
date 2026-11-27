@@ -286,6 +286,11 @@ install -m 0755 examples/worktool-pre-end ~/.config/work/hooks/pre-end
 
 How it behaves under worktool:
 
+- Install foyle before the hook. When `foyle` isn't on the hook's `PATH`,
+  the hook exits non-zero, and worktool aborts `work end` on any non-zero
+  `pre-end`, even with `--force`.
+- Exit omp before `work end`. omp may still be running while the hook runs,
+  and a reply that finishes after the hook isn't archived.
 - It passes the worktree, repo and branch, so foyle doesn't need git for
   them: it works on `end`'s recovery path, when the worktree directory is
   already gone.
@@ -325,7 +330,7 @@ directory, but it can't tell `-` from `/`, so foyle uses it only to narrow the
 search and matches each session by the `cwd` in its header.
 
 Adding a harness (Claude Code, Codex) means implementing `harness.Harness` in
-`internal/harness`:
+its own package, `internal/harness/<name>`, as `internal/harness/omp` does:
 
 ```go
 type Harness interface {

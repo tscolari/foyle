@@ -82,6 +82,30 @@ type session struct {
 	ref harness.SessionRef
 }
 
+// dedupe keeps one session per harness and id, the one with the later ended
+// time, in first-seen order, and reports each other copy as a duplicate on
+// w.
+func dedupe(w io.Writer, sessions []session) []session {
+	type key struct{ harness, id string }
+	var kept []session
+	byKey := map[key]int{}
+	for _, s := range sessions {
+		k := key{s.t.Harness, s.t.ID}
+		i, seen := byKey[k]
+		if !seen {
+			byKey[k] = len(kept)
+			kept = append(kept, s)
+			continue
+		}
+		loser := s
+		if s.t.Ended.After(kept[i].t.Ended) {
+			loser, kept[i] = kept[i], s
+		}
+		fmt.Fprintf(w, "duplicate %s\n", loser.ref.Name)
+	}
+	return kept
+}
+
 // archive does the work and returns its failures. A failure that leaves
 // nothing to do (no destination, the ticket refusal) ends it with nothing
 // printed on stdout; the others are per item, and every writable session is
@@ -143,8 +167,7 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 		refs = append(refs, imported...)
 	}
 
-	var kept []session
-	byID := map[string]int{}
+	var read []session
 	skipped := 0
 	for _, ref := range refs {
 		if ctx.Err() != nil {
@@ -165,19 +188,9 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 			skipped++
 			continue
 		}
-		s := session{t: t, ref: ref}
-		i, seen := byID[t.ID]
-		if !seen {
-			byID[t.ID] = len(kept)
-			kept = append(kept, s)
-			continue
-		}
-		loser := s
-		if t.Ended.After(kept[i].t.Ended) {
-			loser, kept[i] = kept[i], s
-		}
-		fmt.Fprintf(stdout, "duplicate %s\n", loser.ref.Name)
+		read = append(read, session{t: t, ref: ref})
 	}
+	kept := dedupe(stdout, read)
 
 	meta.Archived = time.Now().UTC()
 	counts := map[archive.Result]int{}

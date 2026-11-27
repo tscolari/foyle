@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/tscolari/foyle/internal/harness"
+	"github.com/tscolari/foyle/internal/transcript"
 )
 
 // base is the synthetic sessions' clock; ts(n) is n seconds after it.
@@ -357,6 +360,29 @@ func TestArchiveDuplicatePrefersLater(t *testing.T) {
 			require.Contains(t, readFile(t, want), "\nsource: "+wantSource+"\n")
 		})
 	}
+}
+
+// Two harnesses can use the same id for different sessions: only the same
+// harness and id is a duplicate.
+func TestDedupeKeyedOnHarnessAndID(t *testing.T) {
+	s := func(h, id, name string, ended int) session {
+		return session{
+			t:   transcript.Transcript{Harness: h, ID: id, Ended: base.Add(time.Duration(ended) * time.Second)},
+			ref: harness.SessionRef{Name: name},
+		}
+	}
+	var out bytes.Buffer
+	kept := dedupe(&out, []session{
+		s("omp", "sess-0001", "omp-local", 1),
+		s("other", "sess-0001", "other-local", 1),
+		s("omp", "sess-0001", "omp-import", 2),
+	})
+	var names []string
+	for _, k := range kept {
+		names = append(names, k.ref.Name)
+	}
+	require.Equal(t, []string{"omp-import", "other-local"}, names)
+	require.Equal(t, "duplicate omp-local\n", out.String())
 }
 
 // corruptHeader is a session file whose first record can't be parsed.
