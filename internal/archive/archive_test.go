@@ -108,6 +108,26 @@ func TestPathRejectsUnsafe(t *testing.T) {
 	}
 }
 
+func TestPathRejectsUnsafeFileName(t *testing.T) {
+	cases := []struct{ name, harness, id string }{
+		{"id a/b", "omp", "a/b"},
+		{"id ../x", "omp", "../x"},
+		{"id empty", "omp", ""},
+		{"id backslash", "omp", `a\b`},
+		{"id NUL", "omp", "a\x00b"},
+		{"harness a/b", "a/b", "abc"},
+		{"harness empty", "", "abc"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := sampleTranscript()
+			tr.Harness, tr.ID = c.harness, c.id
+			_, err := archive.Path(t.TempDir(), sampleMeta(), tr)
+			require.Error(t, err)
+		})
+	}
+}
+
 func TestRenderFrontmatterOrderAndFields(t *testing.T) {
 	out, err := archive.Render(sampleMeta(), sampleTranscript())
 	require.NoError(t, err)
@@ -183,6 +203,115 @@ func TestRenderHostileText(t *testing.T) {
 	require.Equal(t, "title", m.Content[4].Value)
 	require.Equal(t, "---\nsource_sha256: evil", m.Content[5].Value)
 	require.Contains(t, body, "### You · 2026-11-26 14:44:56 UTC\n\n"+hostile+"\n\n")
+}
+
+// fence is an open fenced code block: its character and length.
+type fence struct {
+	char byte
+	n    int
+}
+
+// scanFence applies one line to the open fence state, the CommonMark way.
+func scanFence(open *fence, line string) *fence {
+	indent := len(line) - len(strings.TrimLeft(line, " "))
+	if indent > 3 {
+		return open
+	}
+	rest := line[indent:]
+	if rest == "" || (rest[0] != '`' && rest[0] != '~') {
+		return open
+	}
+	n := len(rest) - len(strings.TrimLeft(rest, rest[:1]))
+	if n < 3 {
+		return open
+	}
+	after := rest[n:]
+	if open != nil {
+		if rest[0] == open.char && n >= open.n && strings.Trim(after, " \t") == "" {
+			return nil
+		}
+		return open
+	}
+	if rest[0] == '`' && strings.Contains(after, "`") {
+		return nil
+	}
+	return &fence{char: rest[0], n: n}
+}
+
+// headingsOutsideFences returns the "### " heading lines of body that are not
+// inside a fenced code block.
+func headingsOutsideFences(body string) []string {
+	var open *fence
+	var out []string
+	for _, line := range strings.Split(body, "\n") {
+		if open == nil && strings.HasPrefix(line, "### ") {
+			out = append(out, line)
+			continue
+		}
+		open = scanFence(open, line)
+	}
+	return out
+}
+
+func TestRenderClosesOpenFence(t *testing.T) {
+	cases := []struct{ name, text, closer string }{
+		{"backticks", "look:\n```go\nfunc x() {", "```"},
+		{"trailing newline", "```\nopen\n", "```"},
+		{"long tildes", "~~~~~\n~~~\nstill code", "~~~~~"},
+		{"indented opener", "   ````\ncode", "````"},
+		{"reopened", "```\na\n````\n```\nb", "```"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := sampleTranscript()
+			tr.Turns[0].Text = c.text
+			out, err := archive.Render(sampleMeta(), tr)
+			require.NoError(t, err)
+			_, body := splitFrontmatter(t, out)
+			text := strings.TrimSuffix(c.text, "\n")
+			require.Contains(t, body, text+"\n"+c.closer+"\n\n### Agent · ")
+			require.Equal(t, []string{
+				"### You · 2026-11-26 14:44:56 UTC",
+				"### Agent · 2026-11-26 14:45:00 UTC",
+			}, headingsOutsideFences(body))
+		})
+	}
+}
+
+func TestRenderBalancedFencesUnchanged(t *testing.T) {
+	for _, text := range []string{
+		"```go\nx := 1\n```",
+		"````\n```\nnot a closer\n````  ",
+		"~~~\n```\n~~~",
+		"    ```\nindented code, not a fence",
+		"``` a`b\nbacktick info string: not an opener",
+		"``\ntoo short",
+		"```\na\n```\n~~~\nb\n~~~~\n",
+	} {
+		tr := sampleTranscript()
+		tr.Turns[0].Text = text
+		out, err := archive.Render(sampleMeta(), tr)
+		require.NoError(t, err)
+		_, body := splitFrontmatter(t, out)
+		sep := "\n"
+		if strings.HasSuffix(text, "\n") {
+			sep = ""
+		}
+		require.Contains(t, body, "UTC\n\n"+text+sep+"\n### Agent · ", "text %q", text)
+	}
+}
+
+func TestWriteRefusesEmptySHA(t *testing.T) {
+	dest := t.TempDir()
+	tr := sampleTranscript()
+	tr.SourceSHA256 = ""
+	for _, dry := range []bool{true, false} {
+		_, _, err := archive.Write(dest, sampleMeta(), tr, dry)
+		require.Error(t, err)
+	}
+	entries, err := os.ReadDir(dest)
+	require.NoError(t, err)
+	require.Empty(t, entries)
 }
 
 func TestRenderAbandoned(t *testing.T) {

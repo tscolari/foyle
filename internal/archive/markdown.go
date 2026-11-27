@@ -59,8 +59,41 @@ func writeTurns(buf *bytes.Buffer, level string, turns []transcript.Turn) {
 		if !strings.HasSuffix(turn.Text, "\n") {
 			buf.WriteByte('\n')
 		}
+		if open := openFence(turn.Text); open != "" {
+			buf.WriteString(open + "\n")
+		}
 		buf.WriteByte('\n')
 	}
+}
+
+// openFence returns the fence (e.g. "```") of a fenced code block left open
+// at the end of text, or "" when every fence is closed. Fences follow
+// CommonMark: up to 3 spaces of indent, then 3 or more backticks or tildes.
+// A closer uses the same character, is at least as long and is followed by
+// nothing but spaces or tabs; a backtick opener's info string has no backtick.
+func openFence(text string) string {
+	open := ""
+	for line := range strings.SplitSeq(text, "\n") {
+		rest := strings.TrimLeft(line, " ")
+		if len(line)-len(rest) > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
+			continue
+		}
+		after := strings.TrimLeft(rest, rest[:1])
+		run := rest[:len(rest)-len(after)]
+		if len(run) < 3 {
+			continue
+		}
+		switch {
+		case open != "":
+			if run[0] == open[0] && len(run) >= len(open) && strings.Trim(after, " \t") == "" {
+				open = ""
+			}
+		case run[0] == '`' && strings.Contains(after, "`"):
+		default:
+			open = run
+		}
+	}
+	return open
 }
 
 // frontmatter builds the mapping node directly so the key order is exact.

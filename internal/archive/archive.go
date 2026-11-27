@@ -30,20 +30,30 @@ const (
 )
 
 // Path returns <dest>/<repo>/<ticket>/<started>-<harness>-<id>.md. It refuses
-// a repo or ticket that could escape its folder.
+// a repo, ticket, harness or id that could escape the ticket folder.
 func Path(dest string, m Meta, t transcript.Transcript) (string, error) {
-	if err := checkSegment("repo", m.Repo); err != nil {
-		return "", err
+	for _, f := range []struct{ what, v string }{
+		{"repo", m.Repo}, {"ticket", m.Ticket}, {"harness", t.Harness}, {"session id", t.ID},
+	} {
+		if err := checkPart(f.what, f.v); err != nil {
+			return "", err
+		}
 	}
-	if err := checkSegment("ticket", m.Ticket); err != nil {
-		return "", err
+	if m.Repo == "." || m.Repo == ".." || m.Ticket == "." || m.Ticket == ".." {
+		return "", fmt.Errorf("invalid repo %q or ticket %q: must be a single path segment", m.Repo, m.Ticket)
 	}
+	dir := filepath.Join(dest, m.Repo, m.Ticket)
 	name := fmt.Sprintf("%s-%s-%s.md", t.Started.UTC().Format(startedLayout), t.Harness, t.ID)
-	return filepath.Join(dest, m.Repo, m.Ticket, name), nil
+	p := filepath.Join(dir, name)
+	if filepath.Dir(p) != dir {
+		return "", fmt.Errorf("file name %q escapes %s", name, dir)
+	}
+	return p, nil
 }
 
-func checkSegment(what, v string) error {
-	if v == "" || v == "." || v == ".." || strings.ContainsRune(v, '/') {
+// checkPart refuses a value that is empty or holds a path separator or NUL.
+func checkPart(what, v string) error {
+	if v == "" || strings.ContainsAny(v, "/\\\x00") {
 		return fmt.Errorf("invalid %s %q: must be a single path segment", what, v)
 	}
 	return nil
@@ -53,6 +63,9 @@ func checkSegment(what, v string) error {
 // whose frontmatter already has t's source_sha256 is left alone. With dryRun
 // nothing is created or written.
 func Write(dest string, m Meta, t transcript.Transcript, dryRun bool) (string, Result, error) {
+	if t.SourceSHA256 == "" {
+		return "", "", fmt.Errorf("session %s has no source_sha256", t.ID)
+	}
 	path, err := Path(dest, m, t)
 	if err != nil {
 		return "", "", err
