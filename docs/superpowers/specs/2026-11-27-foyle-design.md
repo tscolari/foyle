@@ -177,11 +177,12 @@ rerun check and the output.
   foyle shouldn't silently lose it.
 - **Branches** *(my call)*. Records form a tree through `id`/`parentId`, and
   a rewind leaves an abandoned branch in the file. The main body follows the
-  path from the root to the session's leaf, found the way omp finds it: the
-  last id-bearing record's `activeLeafId` when that's a string, else that
-  record's own `id`; a `null` `activeLeafId` means an empty main path. An
-  `activeLeafId` that names no record falls back, as in omp, to the last
-  record without an `activeLeafId` of its own. Side
+  path from the root to the session's leaf, found the way omp finds it. A
+  record selects `activeLeafId` when it has one, else its own `id`. The leaf
+  is what the last id-bearing record selects; a `null` `activeLeafId` there
+  means an empty main path. When the selection is not a string or names no
+  record, the leaf falls back, as in omp, to the last record that selects
+  itself, or to an empty main path when there is none. Side
   jobs (titles, recaps) write `model_usage` records that hang off earlier
   messages, so the last record alone isn't the leaf. Every other branch with
   kept turns goes, in file order, in a final "Abandoned branches" section,
