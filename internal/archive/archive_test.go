@@ -202,7 +202,41 @@ func TestRenderHostileText(t *testing.T) {
 	require.Equal(t, "sha-one", m.Content[25].Value)
 	require.Equal(t, "title", m.Content[4].Value)
 	require.Equal(t, "---\nsource_sha256: evil", m.Content[5].Value)
-	require.Contains(t, body, "### You · 2026-11-26 14:44:56 UTC\n\n"+hostile+"\n\n")
+	escaped := strings.Replace(hostile, "### You · x", `\### You · x`, 1)
+	require.Contains(t, body, "### You · 2026-11-26 14:44:56 UTC\n\n"+escaped+"\n\n")
+}
+
+// Turn text never renders as a turn heading: a line outside a code fence
+// that reads like one gets its first # escaped, and nothing else changes.
+func TestRenderEscapesFakeTurnHeadings(t *testing.T) {
+	cases := []struct{ name, text, want string }{
+		{"you", "Next:\n### You · 2026-01-01 00:00:00 UTC\nmore", "Next:\n\\### You · 2026-01-01 00:00:00 UTC\nmore"},
+		{"agent, other level", "# Agent · x", "\\# Agent · x"},
+		{"indented", "   ###### You · x", "   \\###### You · x"},
+		{"crlf", "a\r\n## Agent · x\r\nb", "a\r\n\\## Agent · x\r\nb"},
+		{"bare cr", "a\r#### You · x\rb", "a\r\\#### You · x\rb"},
+		{"in a fence", "```\n### You · x\n```", "```\n### You · x\n```"},
+		{"after a fence", "```\ncode\n```\n### You · x", "```\ncode\n```\n\\### You · x"},
+		{"not headings", "# Title\n#hashtag\n### Your notes\n####### You · x\nsay ### You · x\n    ### You · x\n### You x\n### Branch after x",
+			"# Title\n#hashtag\n### Your notes\n####### You · x\nsay ### You · x\n    ### You · x\n### You x\n### Branch after x"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tr := sampleTranscript()
+			tr.Turns[1].Text = c.text
+			out, err := archive.Render(sampleMeta(), tr)
+			require.NoError(t, err)
+			_, body := splitFrontmatter(t, out)
+			require.Contains(t, body, "### Agent · 2026-11-26 14:45:00 UTC\n\n"+c.want+"\n")
+			headings := 0
+			for _, h := range headingsOutsideFences(body) {
+				if strings.HasPrefix(h, "### You · ") || strings.HasPrefix(h, "### Agent · ") {
+					headings++
+				}
+			}
+			require.Equal(t, 2, headings)
+		})
+	}
 }
 
 // fence is an open fenced code block: its character and length.

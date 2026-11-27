@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"time"
 
@@ -55,46 +56,75 @@ func Render(m Meta, t transcript.Transcript) ([]byte, error) {
 func writeTurns(buf *bytes.Buffer, level string, turns []transcript.Turn) {
 	for _, turn := range turns {
 		buf.WriteString(level + " " + turn.Who + " · " + turn.At.UTC().Format(turnLayout) + "\n\n")
-		buf.WriteString(turn.Text)
-		if !strings.HasSuffix(turn.Text, "\n") {
+		text, open := escapeText(turn.Text)
+		buf.WriteString(text)
+		if !strings.HasSuffix(text, "\n") {
 			buf.WriteByte('\n')
 		}
-		if open := openFence(turn.Text); open != "" {
+		if open != "" {
 			buf.WriteString(open + "\n")
 		}
 		buf.WriteByte('\n')
 	}
 }
 
-// openFence returns the fence (e.g. "```") of a fenced code block left open
-// at the end of text, or "" when every fence is closed. Fences follow
+// fakeTurn is a line that would render as a turn heading: an ATX heading,
+// indented up to 3 spaces, whose text starts like writeTurns' own.
+var fakeTurn = regexp.MustCompile(`^ {0,3}#{1,6} (You|Agent) · `)
+
+// escapeText returns text with the first # of every line outside a fenced
+// code block that matches fakeTurn escaped as \#, so turn text never forges
+// a turn heading, and the fence (e.g. "```") of a fenced code block left open
+// at the end of text, or "" when every fence is closed. Lines end at "\n",
+// "\r\n" or a bare "\r", and keep their endings.
+func escapeText(text string) (escaped, open string) {
+	var b strings.Builder
+	for rest := text; rest != ""; {
+		line, eol := rest, ""
+		if i := strings.IndexAny(rest, "\r\n"); i >= 0 {
+			line, eol = rest[:i], rest[i:i+1]
+			if strings.HasPrefix(rest[i:], "\r\n") {
+				eol = "\r\n"
+			}
+		}
+		rest = rest[len(line)+len(eol):]
+		if open == "" && fakeTurn.MatchString(line) {
+			k := strings.IndexByte(line, '#')
+			b.WriteString(line[:k] + `\` + line[k:])
+		} else {
+			b.WriteString(line)
+		}
+		b.WriteString(eol)
+		open = nextFence(open, line)
+	}
+	return b.String(), open
+}
+
+// nextFence applies one line to open, the fence of the fenced code block the
+// line is in ("" for none), and returns the fence after it. Fences follow
 // CommonMark: up to 3 spaces of indent, then 3 or more backticks or tildes.
 // A closer uses the same character, is at least as long and is followed by
 // nothing but spaces or tabs; a backtick opener's info string has no backtick.
-// Lines end at "\n", "\r\n" or a bare "\r"; blank lines never matter here.
-func openFence(text string) string {
-	open := ""
-	for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		rest := strings.TrimLeft(line, " ")
-		if len(line)-len(rest) > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
-			continue
-		}
-		after := strings.TrimLeft(rest, rest[:1])
-		run := rest[:len(rest)-len(after)]
-		if len(run) < 3 {
-			continue
-		}
-		switch {
-		case open != "":
-			if run[0] == open[0] && len(run) >= len(open) && strings.Trim(after, " \t") == "" {
-				open = ""
-			}
-		case run[0] == '`' && strings.Contains(after, "`"):
-		default:
-			open = run
-		}
+func nextFence(open, line string) string {
+	rest := strings.TrimLeft(line, " ")
+	if len(line)-len(rest) > 3 || rest == "" || (rest[0] != '`' && rest[0] != '~') {
+		return open
 	}
-	return open
+	after := strings.TrimLeft(rest, rest[:1])
+	run := rest[:len(rest)-len(after)]
+	switch {
+	case len(run) < 3:
+		return open
+	case open != "":
+		if run[0] == open[0] && len(run) >= len(open) && strings.Trim(after, " \t") == "" {
+			return ""
+		}
+		return open
+	case run[0] == '`' && strings.Contains(after, "`"):
+		return ""
+	default:
+		return run
+	}
 }
 
 // frontmatter builds the mapping node directly so the key order is exact.

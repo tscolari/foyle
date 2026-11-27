@@ -195,6 +195,9 @@ The TTL is in seconds, not milliseconds.
   models of the kept agent replies, in order of first use.
 - `source_sha256` is the hash of the session file's bytes.
 - The `# <title>` line is there when the session has a title.
+- Turn text is written as it was, with two exceptions: a line outside a code
+  block that would read as a turn heading (`### You · …`) gets its `#`
+  escaped as `\#`, and a code block left open at the end of a turn is closed.
 
 ## Output, reruns and failures
 
