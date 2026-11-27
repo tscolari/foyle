@@ -47,10 +47,12 @@ func (h *Harness) Name() string { return "omp" }
 // encodes the cwd with "/" turned into "-", which can't tell the two apart.
 //
 // Find returns every ref it matched even when err != nil. A file whose
-// header can't be read is reported in a *harness.FindError: in Failed when
-// it's in the worktree's own directory, in Skipped when its directory only
-// matches the prefix (a subdirectory of the worktree or a sibling), since
-// its owner can't be known. Any other error is fatal.
+// header can't be read, or that has id-bearing records but no session
+// record, is reported in a *harness.FindError: in Failed when it's in the
+// worktree's own directory, in Skipped when its directory only matches the
+// prefix (a subdirectory of the worktree or a sibling), since its owner
+// can't be known. A file with neither (empty, or just created) is passed
+// over. Any other error is fatal.
 func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionRef, error) {
 	wt, err := canonical(worktree)
 	if err != nil {
@@ -221,8 +223,13 @@ func within(base, p string) (string, bool) {
 	return rel, true
 }
 
+// errNoHeader is a file with records but no session record: it can't be
+// matched to a worktree, but it isn't a file omp has only just created.
+var errNoHeader = errors.New("no session record")
+
 // headerCwd returns the cwd of the file's "session" record. ok is false when
-// the file has none (yet).
+// the file has none yet: it's empty, or holds no id-bearing record. A file
+// with id-bearing records but no session record is errNoHeader.
 func headerCwd(fsys fs.FS, p string) (cwd string, ok bool, err error) {
 	f, err := fsys.Open(p)
 	if err != nil {
@@ -230,6 +237,7 @@ func headerCwd(fsys fs.FS, p string) (cwd string, ok bool, err error) {
 	}
 	defer func() { _ = f.Close() }()
 	r := bufio.NewReader(f)
+	sawID := false
 	for n := 1; ; n++ {
 		line, readErr := r.ReadBytes('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
@@ -239,19 +247,23 @@ func headerCwd(fsys fs.FS, p string) (cwd string, ok bool, err error) {
 		if len(bytes.TrimSpace(line)) > 0 {
 			var rec struct {
 				Type string `json:"type"`
+				ID   string `json:"id"`
 				Cwd  string `json:"cwd"`
 			}
 			if err := json.Unmarshal(line, &rec); err != nil {
-				if !complete {
-					return "", false, nil // truncated last line
+				if complete {
+					return "", false, fmt.Errorf("line %d: %w", n, err)
 				}
-				return "", false, fmt.Errorf("line %d: %w", n, err)
-			}
-			if rec.Type == "session" {
+				// a truncated last line: omp is still writing it
+			} else if rec.Type == "session" {
 				return rec.Cwd, true, nil
 			}
+			sawID = sawID || rec.ID != ""
 		}
 		if !complete {
+			if sawID {
+				return "", false, errNoHeader
+			}
 			return "", false, nil
 		}
 	}
@@ -271,7 +283,8 @@ type envelope struct {
 // node is one record in the id/parentId tree.
 type node struct {
 	id, parent string
-	idx        int
+	idx        int // in file order among nodes
+	line       int // in the file, for errors
 	at         time.Time
 	turn       *transcript.Turn
 	model      string          // for an Agent turn
@@ -303,8 +316,11 @@ func unwrapPath(err error) error {
 
 // Read returns the session's conversation: turnOf decides which records are
 // kept, the main body is the path from the root to the leaf mainPathOf
-// finds, and every other branch with kept turns is abandoned. Errors start
-// with ref.Name (ref.Path when Name is empty).
+// finds, and every other branch with kept turns is abandoned. A kept turn
+// the tree can't place (no id, a duplicate id, a cycle) is an error, never
+// dropped. A file with no session record and no id-bearing records is
+// harness.ErrNoSession. Errors start with ref.Name (ref.Path when Name is
+// empty).
 func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	name := ref.Name
 	if name == "" {
@@ -359,16 +375,19 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 			tr.Title = t.Title
 			continue
 		}
-		if env.ID == "" {
-			continue
-		}
-		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes), leaf: env.ActiveLeafID}
-		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
-			nd.at = t.UTC()
-		}
 		text, who, model, err := turnOf(env.Type, line)
 		if err != nil {
 			return fail(n, "%v", err)
+		}
+		if env.ID == "" {
+			if who != "" {
+				return fail(n, "%s turn without an id", who)
+			}
+			continue
+		}
+		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes), line: n, leaf: env.ActiveLeafID}
+		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
+			nd.at = t.UTC()
 		}
 		if who != "" {
 			if nd.at.IsZero() {
@@ -380,7 +399,10 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 		nodes = append(nodes, nd)
 	}
 	if !sawHeader {
-		return transcript.Transcript{}, fmt.Errorf("%s: no session record", name)
+		if len(nodes) == 0 {
+			return transcript.Transcript{}, fmt.Errorf("%s: %w", name, harness.ErrNoSession)
+		}
+		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, errNoHeader)
 	}
 	if len(nodes) == 0 {
 		return tr, nil
@@ -441,6 +463,13 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	sort.Slice(branches, func(i, j int) bool { return branches[i].first < branches[j].first })
 	for _, b := range branches {
 		tr.Abandoned = append(tr.Abandoned, b.b)
+	}
+	// Every node is claimed but those no leaf reaches: behind a duplicate
+	// id or in a cycle. A kept turn there would be lost.
+	for _, nd := range nodes {
+		if nd.turn != nil && !claimed[nd] {
+			return fail(nd.line, "%s turn on no branch: duplicate id %q or a cycle", nd.turn.Who, nd.id)
+		}
 	}
 
 	seenModel := map[string]bool{}

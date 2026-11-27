@@ -753,3 +753,112 @@ func TestFindUnreadableFileInOwnDirFails(t *testing.T) {
 	require.Len(t, fe.Failed, 1)
 	require.True(t, strings.HasPrefix(fe.Failed[0].Error(), bad+": "), fe.Failed[0].Error())
 }
+
+// headerless writes a file with records but no session record, as when the
+// header line was lost.
+func headerless(t *testing.T, home, dir, name string) string {
+	t.Helper()
+	p := filepath.Join(home, "agent", "sessions", dir, name)
+	writeFile(t, p, jsonl(t, title("t"), user("u1", "", 1, "hi")))
+	return p
+}
+
+func TestFindHeaderlessFileInOwnDirFails(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	bad := headerless(t, home, "-1234-x", "b.jsonl")
+
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
+	fe := findError(t, err)
+	require.Empty(t, fe.Skipped)
+	require.Len(t, fe.Failed, 1)
+	require.Equal(t, bad+": no session record", fe.Failed[0].Error())
+}
+
+func TestFindHeaderlessFileInSiblingDirSkipped(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	bad := headerless(t, home, "-1234-x-v2", "c.jsonl")
+
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
+	fe := findError(t, err)
+	require.Empty(t, fe.Failed)
+	require.Len(t, fe.Skipped, 1)
+	require.Equal(t, bad+": no session record", fe.Skipped[0].Error())
+}
+
+// A file omp has only just created holds nothing to archive yet.
+func TestFindFileWithoutRecordsYetIgnored(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	dir := filepath.Join(home, "agent", "sessions", "-1234-x")
+	writeFile(t, filepath.Join(dir, "b.jsonl"), nil)
+	writeFile(t, filepath.Join(dir, "c.jsonl"), jsonl(t, title("t")))
+	writeFile(t, filepath.Join(dir, "d.jsonl"), []byte(`{"type":"sess`))
+
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.NoError(t, err)
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
+}
+
+// An imported file with no session record and no id-bearing records (a tar
+// taken mid-write) has no session yet; with id-bearing records, it's broken.
+func TestReadNoSessionYet(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"empty":     nil,
+		"blank":     []byte("\n\n"),
+		"title":     jsonl(t, title("t")),
+		"truncated": []byte(`{"type":"session","id":"sess-0001","cw`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := read(t, data)
+			require.ErrorIs(t, err, harness.ErrNoSession)
+			require.True(t, strings.HasPrefix(err.Error(), "s.jsonl: "), err.Error())
+		})
+	}
+	_, err := read(t, jsonl(t, title("t"), user("u1", "", 1, "hi")))
+	require.EqualError(t, err, "s.jsonl: no session record")
+	require.NotErrorIs(t, err, harness.ErrNoSession)
+}
+
+// A kept turn must land on the main path or in an abandoned branch; when the
+// tree can't place it, Read fails rather than drop it.
+func TestReadUnplacedTurnFails(t *testing.T) {
+	cases := []struct {
+		name string
+		recs []rec
+		want string
+	}{
+		{"duplicate id", []rec{
+			header("/w/1234-x"),
+			user("u1", "", 1, "hi"),
+			assistant("a1", "u1", 2, "synthetic/model-a", text("first")),
+			assistant("a1", "u1", 3, "synthetic/model-a", text("second")),
+			user("u2", "a1", 4, "next"),
+		}, "s.jsonl: line 3: "},
+		{"cycle", []rec{
+			header("/w/1234-x"),
+			user("u0", "", 1, "root"),
+			user("u1", "u2", 2, "looped"),
+			user("u2", "u1", 3, "looped too"),
+			user("u3", "u0", 4, "next"),
+		}, "s.jsonl: line 3: "},
+		{"no id", []rec{
+			header("/w/1234-x"),
+			user("u1", "", 1, "hi"),
+			user("", "u1", 2, "lost"),
+		}, "s.jsonl: line 3: "},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := read(t, jsonl(t, c.recs...))
+			require.Error(t, err)
+			require.True(t, strings.HasPrefix(err.Error(), c.want), err.Error())
+		})
+	}
+}

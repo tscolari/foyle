@@ -138,7 +138,8 @@ A rewind leaves an abandoned branch in the session file. The main body follows
 the conversation omp would resume. Every other branch with kept turns goes, in
 file order, in a final `## Abandoned branches` section: a proposal you rewound
 past can matter to an audit, so it stays, kept apart from the real
-conversation.
+conversation. A kept turn foyle can't place on either (a message without an
+id, a duplicate id, a cycle) fails the session rather than being dropped.
 
 ### Files
 
@@ -235,9 +236,13 @@ may still be writing it: a truncated last line is left out, and the complete
 lines are archived.
 
 A session file whose owner can't be known (it sits in a directory that only
-looks like this worktree's, and its header can't be read) is skipped with a
-`note:` line on stderr and never fails the run. Another workspace's broken
-file doesn't block this one.
+looks like this worktree's, and its header can't be read, or it has records
+but no `session` record) is skipped with a `note:` line on stderr and never
+fails the run. Another workspace's broken file doesn't block this one. The
+same file in the worktree's own directory is a failure. A file with nothing
+in it yet (empty, or no `session` record and no record with an id, as in a
+tar taken while omp was creating it) is passed over locally, and noted and
+counted as skipped in an import.
 
 **`--force`** reports every failure after flag parsing (the refusals above
 included) on stderr as `warning: <failure>`, and exits 0. A bad flag or a

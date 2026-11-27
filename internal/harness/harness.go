@@ -35,6 +35,12 @@ func (e *FindError) Error() string {
 	return fmt.Sprintf("%d session files failed, %d skipped: %v", len(e.Failed), len(e.Skipped), errors.Join(append(append([]error(nil), e.Failed...), e.Skipped...)...))
 }
 
+// ErrNoSession is wrapped by Read's error for a file that holds no session
+// yet: empty, or with no session record and no records with ids, as in a
+// copy taken while the harness was creating the file. There's nothing to
+// archive, so it's a note, not a failure.
+var ErrNoSession = errors.New("no session yet")
+
 // Harness finds and reads one harness's sessions.
 type Harness interface {
 	// Name is the harness's name, as written in the archive ("omp").
@@ -47,6 +53,8 @@ type Harness interface {
 	// Imported lists every top-level session in a copied session
 	// directory; source is recorded on each ref.
 	Imported(fsys fs.FS, source string) ([]SessionRef, error)
-	// Read returns the conversation of one session.
+	// Read returns the conversation of one session. Its errors start with
+	// ref.Name; for a file with no session yet, the error wraps
+	// ErrNoSession.
 	Read(ref SessionRef) (transcript.Transcript, error)
 }

@@ -85,7 +85,8 @@ type session struct {
 // archive does the work and returns its failures. A failure that leaves
 // nothing to do (no destination, the ticket refusal) ends it with nothing
 // printed on stdout; the others are per item, and every writable session is
-// still written. Files Find skipped are noted on stderr and never fail.
+// still written. Files Find skipped are noted on stderr and never fail;
+// files Read finds no session in yet are noted and counted as skipped.
 // When ctx is cancelled it stops early, without a summary; run makes that
 // fatal.
 func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []error {
@@ -150,6 +151,12 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 			return failures
 		}
 		t, err := h.Read(ref)
+		if errors.Is(err, harness.ErrNoSession) {
+			// A copy taken while the harness was creating the file.
+			fmt.Fprintf(stderr, "note: %v\n", err)
+			skipped++
+			continue
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue

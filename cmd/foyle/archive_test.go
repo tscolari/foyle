@@ -248,6 +248,29 @@ func TestArchiveUnreadableImportEntry(t *testing.T) {
 	require.Equal(t, "0 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
 }
 
+// A tar taken while omp was creating a file holds an empty one: it's noted
+// and skipped, not a failure. A file with records but no header still fails.
+func TestArchiveImportNoSessionYet(t *testing.T) {
+	f := newFixture(t)
+	tarPath := f.tarOf(t, map[string][]byte{
+		"s2.jsonl": sessionJSONL(t, "sess-0002", "/beam/wt", 10),
+		"s3.jsonl": nil,
+	})
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "note: import:"+tarPath+":s3.jsonl: no session yet\n", r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0002")+"\n1 written, 0 updated, 0 unchanged, 1 skipped, 0 failed\n", r.stdout)
+
+	headerless := sessionJSONL(t, "sess-0004", "/beam/wt", 10)
+	headerless = headerless[bytes.IndexByte(headerless, '\n')+1:]
+	tarPath = f.tarOf(t, map[string][]byte{"s4.jsonl": headerless})
+	r = runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
+	require.Equal(t, 1, r.code)
+	require.Equal(t, "import:"+tarPath+":s4.jsonl: no session record\n", r.stderr)
+}
+
 // With --force, a failure that leaves nothing to do is a warning too.
 func TestArchiveForceDowngradesRefusals(t *testing.T) {
 	for _, tc := range []struct {
