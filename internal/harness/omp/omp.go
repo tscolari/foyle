@@ -56,7 +56,7 @@ func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionR
 	if err != nil {
 		return nil, fmt.Errorf("find omp sessions: %w", err)
 	}
-	prefix, err := dirPrefix(wt)
+	prefix, own, err := dirPrefix(wt)
 	if err != nil {
 		return nil, fmt.Errorf("find omp sessions: %w", err)
 	}
@@ -78,8 +78,8 @@ func (h *Harness) Find(ctx context.Context, worktree string) ([]harness.SessionR
 			continue
 		}
 		problem := func(name string, err error) {
-			err = fmt.Errorf("%s: %w", name, err)
-			if d.Name() == prefix {
+			err = fmt.Errorf("%s: %w", name, unwrapPath(err))
+			if d.Name() == own {
 				fe.Failed = append(fe.Failed, err)
 			} else {
 				fe.Skipped = append(fe.Skipped, err)
@@ -161,36 +161,41 @@ func canonical(p string) (string, error) {
 	return abs, nil
 }
 
-// dirPrefix is omp's directory name for the canonical worktree wt, without
-// any trailing marker: "-tmp-" plus the path relative to the system temp
-// directory for a path under it, else "-" plus the path relative to $HOME
-// for a path in $HOME, else "--" plus the absolute path, with "/" and ":"
-// as "-". A session directory belongs to wt or below it when its name is
-// the prefix or starts with the prefix and "-".
-func dirPrefix(wt string) (string, error) {
+// dirPrefix returns omp's directory name for the canonical worktree wt
+// (own) and the prefix that names wt and the paths below it: "-tmp-" plus
+// the path relative to the system temp directory for a path under it, else
+// "-" plus the path relative to $HOME for a path in $HOME, with own equal
+// to the prefix; else "--" plus the absolute path, with own being the
+// prefix plus "--". "/" and ":" are encoded as "-". A session directory
+// belongs to wt or below it when its name is the prefix or starts with the
+// prefix and "-".
+func dirPrefix(wt string) (prefix, own string, err error) {
 	encode := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace
 	tmp, err := canonical(os.TempDir())
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if rel, ok := within(tmp, wt); ok {
 		if rel == "" {
-			return "-tmp", nil
+			return "-tmp", "-tmp", nil
 		}
-		return "-tmp-" + encode(rel), nil
+		p := "-tmp-" + encode(rel)
+		return p, p, nil
 	}
 	userHome, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	home, err := canonical(userHome)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if rel, ok := within(home, wt); ok {
-		return "-" + encode(rel), nil
+		p := "-" + encode(rel)
+		return p, p, nil
 	}
-	return "--" + encode(strings.TrimPrefix(wt, string(filepath.Separator))), nil
+	p := "--" + encode(strings.TrimPrefix(wt, string(filepath.Separator)))
+	return p, p + "--", nil
 }
 
 // within returns p relative to base ("" for base itself) when p is base or
@@ -259,8 +264,31 @@ type node struct {
 	idx        int
 	at         time.Time
 	turn       *transcript.Turn
-	model      string // for an Agent turn
-	ownLeaf    bool   // the record has an activeLeafId of its own
+	model      string          // for an Agent turn
+	leaf       json.RawMessage // the record's activeLeafId, if any
+}
+
+// selects is the leaf the record selects: its activeLeafId when that's a
+// string, its own id when it has none. ok is false for a null or
+// non-string activeLeafId.
+func (nd *node) selects() (id string, ok bool) {
+	if len(nd.leaf) == 0 {
+		return nd.id, true
+	}
+	if err := json.Unmarshal(nd.leaf, &id); err != nil {
+		return "", false
+	}
+	return id, true
+}
+
+// unwrapPath drops an *fs.PathError's op and path, which the caller's own
+// prefix already names.
+func unwrapPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	return err
 }
 
 // Read returns the session's conversation: turnOf decides which records are
@@ -274,7 +302,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	}
 	data, err := fs.ReadFile(ref.FS, ref.Path)
 	if err != nil {
-		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, err)
+		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, unwrapPath(err))
 	}
 	sum := sha256.Sum256(data)
 	tr := transcript.Transcript{
@@ -289,7 +317,6 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	var nodes []*node
 	sawHeader := false
 	lines := bytes.Split(data, []byte("\n"))
-	var lastLeaf json.RawMessage // activeLeafId of the last id-bearing record
 	for i, line := range lines {
 		n := i + 1
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -325,8 +352,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 		if env.ID == "" {
 			continue
 		}
-		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes), ownLeaf: len(env.ActiveLeafID) > 0}
-		lastLeaf = env.ActiveLeafID
+		nd := &node{id: env.ID, parent: env.ParentID, idx: len(nodes), leaf: env.ActiveLeafID}
 		if t, err := time.Parse(time.RFC3339Nano, env.Timestamp); err == nil {
 			nd.at = t.UTC()
 		}
@@ -374,10 +400,7 @@ func (h *Harness) Read(ref harness.SessionRef) (transcript.Transcript, error) {
 	}
 
 	claimed := map[*node]bool{}
-	mainPath, err := mainPathOf(nodes, lastLeaf, byID, ancestry)
-	if err != nil {
-		return transcript.Transcript{}, fmt.Errorf("%s: %w", name, err)
-	}
+	mainPath := mainPathOf(nodes, byID, ancestry)
 	for _, nd := range mainPath {
 		claimed[nd] = true
 	}
@@ -553,37 +576,27 @@ func turnOf(typ string, line []byte) (text, who, model string, err error) {
 }
 
 // mainPathOf finds the session's leaf the way omp does, from the last
-// id-bearing record: its activeLeafId when that's a string naming a record,
-// an empty path when it's null, else the record itself. A dangling
-// activeLeafId falls back to the last record without an activeLeafId of
-// its own, or an empty path when there's none. It returns the root-to-leaf
-// path.
-func mainPathOf(nodes []*node, activeLeaf json.RawMessage, byID map[string]*node, ancestry func(*node) []*node) ([]*node, error) {
-	leaf := nodes[len(nodes)-1]
-	switch s := strings.TrimSpace(string(activeLeaf)); {
-	case s == "null":
-		return nil, nil
-	case strings.HasPrefix(s, `"`):
-		var id string
-		if err := json.Unmarshal(activeLeaf, &id); err != nil {
-			return nil, fmt.Errorf("activeLeafId: %w", err)
-		}
-		if named, ok := byID[id]; ok {
-			leaf = named
-			break
-		}
-		leaf = nil
-		for i := len(nodes) - 1; i >= 0; i-- {
-			if !nodes[i].ownLeaf {
-				leaf = nodes[i]
-				break
-			}
-		}
-		if leaf == nil {
-			return nil, nil
+// id-bearing record: an empty path when its activeLeafId is null; the
+// record it selects when that names a record; otherwise (a dangling or
+// non-string activeLeafId) the last self-selected record, one with no
+// activeLeafId or with its own id, or an empty path when there's none. It
+// returns the root-to-leaf path.
+func mainPathOf(nodes []*node, byID map[string]*node, ancestry func(*node) []*node) []*node {
+	last := nodes[len(nodes)-1]
+	if strings.TrimSpace(string(last.leaf)) == "null" {
+		return nil
+	}
+	if id, ok := last.selects(); ok {
+		if leaf, found := byID[id]; found {
+			return ancestry(leaf)
 		}
 	}
-	return ancestry(leaf), nil
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if id, ok := nodes[i].selects(); ok && id == nodes[i].id {
+			return ancestry(nodes[i])
+		}
+	}
+	return nil
 }
 
 type part struct {

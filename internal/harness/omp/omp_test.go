@@ -569,14 +569,63 @@ func TestReadDanglingActiveLeafIDFallsBack(t *testing.T) {
 	require.Empty(t, tr.Abandoned)
 }
 
+func TestReadDanglingActiveLeafIDFallsBackToSelfSelected(t *testing.T) {
+	u1 := user("u1", "", 1, "hi")
+	u1["activeLeafId"] = "u1" // self-selected
+	a1 := assistant("a1", "u1", 2, "synthetic/model-a", text("hello"))
+	a1["activeLeafId"] = "u1" // selects another record
+	side := modelUsage("mu1", "a1", 3, "synthetic/side", "title")
+	side["activeLeafId"] = "missing"
+	tr, err := read(t, jsonl(t, header("/w/2965-x"), u1, a1, side))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{{Who: "You", At: at(1), Text: "hi"}}, tr.Turns)
+}
+
 func TestReadDanglingActiveLeafIDWithoutFallbackIsEmpty(t *testing.T) {
 	u1 := user("u1", "", 1, "hi")
-	u1["activeLeafId"] = "u1"
+	u1["activeLeafId"] = "mu1"
 	side := modelUsage("mu1", "u1", 2, "synthetic/side", "title")
 	side["activeLeafId"] = "missing"
 	tr, err := read(t, jsonl(t, header("/w/2965-x"), u1, side))
 	require.NoError(t, err)
 	require.Empty(t, tr.Turns)
+}
+
+func TestReadNonStringActiveLeafIDFallsBack(t *testing.T) {
+	side := modelUsage("mu1", "u1", 3, "synthetic/side", "title")
+	side["activeLeafId"] = 7
+	tr, err := read(t, jsonl(t,
+		header("/w/2965-x"),
+		user("u1", "", 1, "hi"),
+		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
+		side,
+	))
+	require.NoError(t, err)
+	require.Equal(t, []transcript.Turn{
+		{Who: "You", At: at(1), Text: "hi"},
+		{Who: "Agent", At: at(2), Text: "hello"},
+	}, tr.Turns)
+}
+
+func TestFindCorruptFileInOwnDirOutsideHomeFails(t *testing.T) {
+	t.Setenv("HOME", "/w")
+	home := t.TempDir()
+	session(t, home, "--opt-2965-x--", "a.jsonl", "/opt/2965-x")
+	bad := corrupt(t, home, "--opt-2965-x--", "b.jsonl")
+
+	refs, err := omp.New(home).Find(t.Context(), "/opt/2965-x")
+	require.Equal(t, []string{"--opt-2965-x--/a.jsonl"}, paths(refs))
+	fe := findError(t, err)
+	require.Len(t, fe.Failed, 1)
+	require.Empty(t, fe.Skipped)
+	require.True(t, strings.HasPrefix(fe.Failed[0].Error(), bad+": "), fe.Failed[0].Error())
+}
+
+func TestReadOpenErrorNamesFileOnce(t *testing.T) {
+	ref := harness.SessionRef{FS: fstest.MapFS{}, Path: "-d/gone.jsonl", Source: "local", Name: "/abs/-d/gone.jsonl"}
+	_, err := omp.New(t.TempDir()).Read(ref)
+	require.Error(t, err)
+	require.Equal(t, "/abs/-d/gone.jsonl: file does not exist", err.Error())
 }
 
 func TestReadCollabPrompt(t *testing.T) {
