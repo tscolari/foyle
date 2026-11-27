@@ -233,8 +233,8 @@ foyle: v0.1.0
 …
 ```
 
-`workspace` is the worktree's directory name. `source` is `local` or the
-import's path.
+`workspace` is the worktree's directory name. `source` is `local` or
+`import:<absolute path of the import>`.
 
 - **Writes are atomic:** a temporary file in the same directory, then a
   rename. Drive for desktop then never uploads half a file.
