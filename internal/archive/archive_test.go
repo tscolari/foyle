@@ -1,0 +1,327 @@
+package archive_test
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/tscolari/foyle/internal/archive"
+	"github.com/tscolari/foyle/internal/transcript"
+)
+
+func at(s string) time.Time {
+	tm, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		panic(err)
+	}
+	return tm
+}
+
+func sampleMeta() archive.Meta {
+	return archive.Meta{
+		Repo:      "teleport",
+		Ticket:    "2965",
+		Workspace: "2965-fix-cache",
+		Branch:    "me/2965/fix-cache",
+		Archived:  at("2026-11-27T15:02:11Z"),
+		Version:   "v0.1.0",
+	}
+}
+
+func sampleTranscript() transcript.Transcript {
+	return transcript.Transcript{
+		Harness:      "omp",
+		ID:           "abc",
+		Title:        "Fix the cache eviction",
+		Cwd:          "~/work/2965-fix-cache",
+		Source:       "local",
+		SourceSHA256: "sha-one",
+		Started:      at("2026-11-26T14:44:12Z"),
+		Ended:        at("2026-11-26T16:10:03Z"),
+		Models:       []string{"model-a", "model-b"},
+		Turns: []transcript.Turn{
+			{Who: "You", At: at("2026-11-26T14:44:56Z"), Text: "Please fix the cache."},
+			{Who: "Agent", At: at("2026-11-26T14:45:00Z"), Text: "Done."},
+		},
+	}
+}
+
+// splitFrontmatter returns the YAML between the leading "---" lines and the
+// body after the closing one.
+func splitFrontmatter(t *testing.T, data []byte) (string, string) {
+	t.Helper()
+	s := string(data)
+	require.True(t, strings.HasPrefix(s, "---\n"), "file starts with frontmatter")
+	end := strings.Index(s[4:], "\n---\n")
+	require.GreaterOrEqual(t, end, 0, "frontmatter is closed")
+	return s[4 : 4+end+1], s[4+end+5:]
+}
+
+func parseFrontmatter(t *testing.T, data []byte) (*yaml.Node, string) {
+	t.Helper()
+	fm, body := splitFrontmatter(t, data)
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(fm), &doc))
+	require.Equal(t, yaml.DocumentNode, doc.Kind)
+	require.Len(t, doc.Content, 1)
+	require.Equal(t, yaml.MappingNode, doc.Content[0].Kind)
+	return doc.Content[0], body
+}
+
+func TestPathLayout(t *testing.T) {
+	dest := t.TempDir()
+	p, err := archive.Path(dest, sampleMeta(), sampleTranscript())
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dest, "teleport", "2965", "2026-11-26T14-44-12Z-omp-abc.md"), p)
+}
+
+func TestPathUsesUTC(t *testing.T) {
+	tr := sampleTranscript()
+	tr.Started = at("2026-11-26T15:44:12+01:00")
+	p, err := archive.Path("dest", sampleMeta(), tr)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join("dest", "teleport", "2965", "2026-11-26T14-44-12Z-omp-abc.md"), p)
+}
+
+func TestPathRejectsUnsafe(t *testing.T) {
+	for _, bad := range []string{"", "a/b", "..", "."} {
+		for _, field := range []string{"repo", "ticket"} {
+			t.Run(field+"="+bad, func(t *testing.T) {
+				m := sampleMeta()
+				if field == "repo" {
+					m.Repo = bad
+				} else {
+					m.Ticket = bad
+				}
+				_, err := archive.Path(t.TempDir(), m, sampleTranscript())
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
+func TestRenderFrontmatterOrderAndFields(t *testing.T) {
+	out, err := archive.Render(sampleMeta(), sampleTranscript())
+	require.NoError(t, err)
+	m, body := parseFrontmatter(t, out)
+
+	want := [][2]string{
+		{"harness", "omp"},
+		{"session", "abc"},
+		{"title", "Fix the cache eviction"},
+		{"repo", "teleport"},
+		{"ticket", "2965"},
+		{"workspace", "2965-fix-cache"},
+		{"branch", "me/2965/fix-cache"},
+		{"cwd", "~/work/2965-fix-cache"},
+		{"source", "local"},
+		{"started", "2026-11-26T14:44:12Z"},
+		{"ended", "2026-11-26T16:10:03Z"},
+		{"models", ""},
+		{"source_sha256", "sha-one"},
+		{"archived", "2026-11-27T15:02:11Z"},
+		{"foyle", "v0.1.0"},
+	}
+	require.Len(t, m.Content, 2*len(want))
+	for i, kv := range want {
+		k, v := m.Content[2*i], m.Content[2*i+1]
+		require.Equal(t, kv[0], k.Value, "key %d", i)
+		if kv[0] == "models" {
+			require.Equal(t, yaml.SequenceNode, v.Kind)
+			require.Len(t, v.Content, 2)
+			require.Equal(t, "model-a", v.Content[0].Value)
+			require.Equal(t, "model-b", v.Content[1].Value)
+			continue
+		}
+		require.Equal(t, kv[1], v.Value, "value of %s", kv[0])
+	}
+
+	// A numeric-looking ticket stays a string.
+	var typed struct {
+		Ticket  any       `yaml:"ticket"`
+		Started time.Time `yaml:"started"`
+	}
+	fm, _ := splitFrontmatter(t, out)
+	require.NoError(t, yaml.Unmarshal([]byte(fm), &typed))
+	require.Equal(t, "2965", typed.Ticket)
+	require.True(t, typed.Started.Equal(at("2026-11-26T14:44:12Z")))
+
+	require.Equal(t, "\n# Fix the cache eviction\n\n"+
+		"### You · 2026-11-26 14:44:56 UTC\n\nPlease fix the cache.\n\n"+
+		"### Agent · 2026-11-26 14:45:00 UTC\n\nDone.\n\n", body)
+}
+
+func TestRenderNoTitle(t *testing.T) {
+	tr := sampleTranscript()
+	tr.Title = ""
+	out, err := archive.Render(sampleMeta(), tr)
+	require.NoError(t, err)
+	_, body := splitFrontmatter(t, out)
+	require.True(t, strings.HasPrefix(body, "\n### You · "), body)
+}
+
+func TestRenderHostileText(t *testing.T) {
+	hostile := "---\n### You · x\n```go\nfmt.Println(\"---\")\n```\nsource_sha256: evil"
+	tr := sampleTranscript()
+	tr.Title = "---\nsource_sha256: evil"
+	tr.Turns[0].Text = hostile
+
+	out, err := archive.Render(sampleMeta(), tr)
+	require.NoError(t, err)
+	m, body := parseFrontmatter(t, out)
+	require.Len(t, m.Content, 30)
+	require.Equal(t, "source_sha256", m.Content[24].Value)
+	require.Equal(t, "sha-one", m.Content[25].Value)
+	require.Equal(t, "title", m.Content[4].Value)
+	require.Equal(t, "---\nsource_sha256: evil", m.Content[5].Value)
+	require.Contains(t, body, "### You · 2026-11-26 14:44:56 UTC\n\n"+hostile+"\n\n")
+}
+
+func TestRenderAbandoned(t *testing.T) {
+	tr := sampleTranscript()
+	tr.Abandoned = []transcript.Branch{{
+		After: at("2026-11-26T14:44:56Z"),
+		Turns: []transcript.Turn{
+			{Who: "Agent", At: at("2026-11-26T14:44:58Z"), Text: "A rewound proposal."},
+		},
+	}}
+	out, err := archive.Render(sampleMeta(), tr)
+	require.NoError(t, err)
+	_, body := splitFrontmatter(t, out)
+	require.True(t, strings.HasSuffix(body, "## Abandoned branches\n\n"+
+		"### Branch after 2026-11-26 14:44:56 UTC\n\n"+
+		"#### Agent · 2026-11-26 14:44:58 UTC\n\nA rewound proposal.\n\n"), body)
+
+	tr.Abandoned = nil
+	out, err = archive.Render(sampleMeta(), tr)
+	require.NoError(t, err)
+	require.NotContains(t, string(out), "Abandoned")
+}
+
+func TestWriteThenUnchangedThenUpdated(t *testing.T) {
+	dest := t.TempDir()
+	tr := sampleTranscript()
+
+	p, r, err := archive.Write(dest, sampleMeta(), tr, false)
+	require.NoError(t, err)
+	require.Equal(t, archive.Wrote, r)
+	want, err := archive.Path(dest, sampleMeta(), tr)
+	require.NoError(t, err)
+	require.Equal(t, want, p)
+	first, err := os.ReadFile(p)
+	require.NoError(t, err)
+	info1, err := os.Stat(p)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info1.Mode().Perm())
+
+	m := sampleMeta()
+	m.Archived = at("2026-11-28T09:00:00Z")
+	p2, r, err := archive.Write(dest, m, tr, false)
+	require.NoError(t, err)
+	require.Equal(t, archive.Unchanged, r)
+	require.Equal(t, p, p2)
+	info2, err := os.Stat(p)
+	require.NoError(t, err)
+	require.Equal(t, info1.ModTime(), info2.ModTime())
+	same, err := os.ReadFile(p)
+	require.NoError(t, err)
+	require.Equal(t, first, same)
+
+	tr.SourceSHA256 = "sha-two"
+	tr.Turns = append(tr.Turns, transcript.Turn{Who: "You", At: at("2026-11-26T15:00:00Z"), Text: "More."})
+	_, r, err = archive.Write(dest, m, tr, false)
+	require.NoError(t, err)
+	require.Equal(t, archive.Updated, r)
+	updated, err := os.ReadFile(p)
+	require.NoError(t, err)
+	require.Contains(t, string(updated), "source_sha256: sha-two")
+	require.Contains(t, string(updated), "More.")
+}
+
+func TestWriteDryRun(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "archive")
+	tr := sampleTranscript()
+
+	p, r, err := archive.Write(dest, sampleMeta(), tr, true)
+	require.NoError(t, err)
+	require.Equal(t, archive.WouldWrite, r)
+	_, err = os.Stat(dest)
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	_, r, err = archive.Write(dest, sampleMeta(), tr, false)
+	require.NoError(t, err)
+	require.Equal(t, archive.Wrote, r)
+	before, err := os.ReadFile(p)
+	require.NoError(t, err)
+
+	_, r, err = archive.Write(dest, sampleMeta(), tr, true)
+	require.NoError(t, err)
+	require.Equal(t, archive.Unchanged, r)
+
+	tr.SourceSHA256 = "sha-two"
+	_, r, err = archive.Write(dest, sampleMeta(), tr, true)
+	require.NoError(t, err)
+	require.Equal(t, archive.WouldUpdate, r)
+	after, err := os.ReadFile(p)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	entries, err := os.ReadDir(filepath.Dir(p))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func TestWriteExistingWithoutFrontmatterIsUpdated(t *testing.T) {
+	dest := t.TempDir()
+	p, err := archive.Path(dest, sampleMeta(), sampleTranscript())
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	require.NoError(t, os.WriteFile(p, []byte("not an archive file\n"), 0o644))
+
+	_, r, err := archive.Write(dest, sampleMeta(), sampleTranscript(), false)
+	require.NoError(t, err)
+	require.Equal(t, archive.Updated, r)
+}
+
+func TestWriteConcurrent(t *testing.T) {
+	dest := t.TempDir()
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tr := sampleTranscript()
+			tr.SourceSHA256 = fmt.Sprintf("sha-%d", i)
+			tr.Turns[1].Text = strings.Repeat(fmt.Sprintf("reply %d ", i), 4096)
+			_, _, errs[i] = archive.Write(dest, sampleMeta(), tr, false)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+
+	p, err := archive.Path(dest, sampleMeta(), sampleTranscript())
+	require.NoError(t, err)
+	data, err := os.ReadFile(p)
+	require.NoError(t, err)
+	m, body := parseFrontmatter(t, data)
+	sha := m.Content[25].Value
+	var i int
+	_, err = fmt.Sscanf(sha, "sha-%d", &i)
+	require.NoError(t, err)
+	require.Contains(t, body, strings.Repeat(fmt.Sprintf("reply %d ", i), 4096)+"\n\n")
+	require.Equal(t, 1, bytes.Count(data, []byte("### Agent · ")))
+
+	entries, err := os.ReadDir(filepath.Dir(p))
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no leftover temp files")
+}
