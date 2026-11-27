@@ -76,7 +76,7 @@ foyle archive [--worktree <dir>] [--repo <name>] [--branch <name>] [--ticket <id
 | `--repo` | the basename of the main repository (the parent of `git rev-parse --path-format=absolute --git-common-dir`) |
 | `--branch` | the worktree's current branch |
 | `--ticket` | the branch's second segment when it has three or more (`me/1234/fix-cache` → `1234`, worktool's naming); otherwise foyle refuses and asks for `--ticket` *(my call)* |
-| `--dest` | `dest` in `~/.config/foyle/config` (one `key=value` per line, `~` expanded); with neither, foyle refuses |
+| `--dest` | `dest` in `~/.config/foyle/config` (one `key=value` per line, `~` expanded; it must be absolute, because the hook runs inside a worktree that is about to be deleted); with neither, foyle refuses. A relative `--dest` is made absolute |
 
 `--import omp=<path>` adds sessions copied from somewhere else, as a directory
 or a tar of one harness session directory. Every top-level session file in it
@@ -153,7 +153,10 @@ rerun check and the output.
   file in a directory that only matches the prefix (a subdirectory of the
   worktree, or a sibling such as `…-v2`) whose header can't be read is
   skipped with a note on stderr, because its owner can't be known. Another
-  workspace's broken file never fails this one.
+  workspace's broken file never fails this one. A file with no `session`
+  record follows the same split when it has id-bearing records. In an
+  import, a file that is empty or has neither is skipped with a note: jaunt
+  may have copied it mid-write.
 - **Read: what's kept** *(decided)*. Only what I said or asked for, and the
   agent's text replies:
 
@@ -196,7 +199,12 @@ rerun check and the output.
   record's `timestamp`.
 - Consecutive agent texts, split by tool calls in between, merge into one
   turn with the first one's time *(my call)*. A session with no kept turns is
-  skipped and counted.
+  skipped and counted. After the branch walk, every kept turn must sit on the
+  main path or in an abandoned branch; a turn that lands nowhere (a duplicate
+  or missing id, a cycle) is an error naming its line, never a silent drop.
+- Turn text that starts a line with what looks like a turn heading
+  (`### You · …`) is escaped (`\###`), so neither side can forge a turn in the
+  rendered file.
 
 ### Destination and files
 
