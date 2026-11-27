@@ -233,7 +233,7 @@ func TestArchiveUnreadableImportEntry(t *testing.T) {
 
 	r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
 	require.Equal(t, 1, r.code)
-	require.True(t, strings.HasPrefix(r.stderr, tarPath+":s3.jsonl: "), r.stderr)
+	require.True(t, strings.HasPrefix(r.stderr, "import:"+tarPath+":s3.jsonl: "), r.stderr)
 	require.Equal(t, "0 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
 }
 
@@ -299,29 +299,72 @@ func TestArchiveDuplicatePrefersLater(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
 		localAt, importAt []int
-		wantSource, loser string
+		importLater       bool
 	}{
-		{name: "import later", localAt: []int{10}, importAt: []int{10, 60}, wantSource: "import:", loser: "local"},
-		{name: "local later", localAt: []int{10, 60}, importAt: []int{10}, wantSource: "local", loser: "import:"},
+		{name: "import later", localAt: []int{10}, importAt: []int{10, 60}, importLater: true},
+		{name: "local later", localAt: []int{10, 60}, importAt: []int{10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, tc.localAt...))
 			tarPath := f.tarOf(t, map[string][]byte{"s1.jsonl": sessionJSONL(t, "sess-0001", "/beam/wt", tc.importAt...)})
-			if tc.wantSource == "import:" {
-				tc.wantSource += tarPath
-			} else {
-				tc.loser += tarPath
+			localName := filepath.Join(f.ompDir(f.wt), "s1.jsonl")
+			importName := "import:" + tarPath + ":s1.jsonl"
+			wantSource, loser := "local", importName
+			if tc.importLater {
+				wantSource, loser = "import:"+tarPath, localName
 			}
 			t.Chdir(f.wt)
 
 			r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
 			require.Equal(t, 0, r.code, r.stderr)
 			want := f.archiveFile("2965", "sess-0001")
-			require.Equal(t, "duplicate "+tc.loser+" sess-0001\nwrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
-			require.Contains(t, readFile(t, want), "\nsource: "+tc.wantSource+"\n")
+			require.Equal(t, "duplicate "+loser+"\nwrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+			require.Contains(t, readFile(t, want), "\nsource: "+wantSource+"\n")
 		})
 	}
+}
+
+// corruptHeader is a session file whose first record can't be parsed.
+var corruptHeader = []byte("{not json\n{}\n")
+
+// A header Find can't read in the worktree's own directory is a failure;
+// the other session is still written.
+func TestArchiveCorruptHeaderInOwnDir(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.local(t, f.wt, "s2.jsonl", corruptHeader)
+	name := filepath.Join(f.ompDir(f.wt), "s2.jsonl")
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 1, r.code)
+	require.True(t, strings.HasPrefix(r.stderr, name+": "), r.stderr)
+	require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
+
+	r = runArchive(t, "--dest", f.dest, "--force")
+	require.Equal(t, 0, r.code)
+	require.True(t, strings.HasPrefix(r.stderr, "warning: "+name+": "), r.stderr)
+	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 1 failed\n", r.stdout)
+}
+
+// A corrupt file in a sibling workspace's directory can't be attributed: it's
+// noted and the run doesn't fail.
+func TestArchiveCorruptSiblingNoted(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	sibling := f.wt + "-v2"
+	f.local(t, sibling, "s9.jsonl", corruptHeader)
+	name := filepath.Join(f.ompDir(sibling), "s9.jsonl")
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.True(t, strings.HasPrefix(r.stderr, "note: "+name+": "), r.stderr)
+	require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.FileExists(t, f.archiveFile("2965", "sess-0001"))
 }
 
 func TestArchiveNoSessions(t *testing.T) {

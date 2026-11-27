@@ -56,7 +56,7 @@ func newArchiveCmd() *cobra.Command {
 // run archives and reports. Every failure after flag parsing is reported on
 // stderr; with --force as a warning and exit 0, otherwise exit 1.
 func (o *archiveOpts) run(ctx context.Context, stdout, stderr io.Writer) error {
-	failures := o.archive(ctx, stdout)
+	failures := o.archive(ctx, stdout, stderr)
 	for _, err := range failures {
 		if o.force {
 			fmt.Fprintf(stderr, "warning: %v\n", err)
@@ -70,18 +70,18 @@ func (o *archiveOpts) run(ctx context.Context, stdout, stderr io.Writer) error {
 	return nil
 }
 
-// session is one read session and the name messages give it.
+// session is one read session and the ref it came from.
 type session struct {
-	t    transcript.Transcript
-	name string // for messages: an absolute path, or <import path>:<entry>
+	t   transcript.Transcript
+	ref harness.SessionRef
 }
 
 // archive does the work and returns its failures. A failure that leaves
 // nothing to do (no destination, the ticket refusal) ends it with nothing
 // printed on stdout; the others are per item, and every writable session is
-// still written.
-func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
-	h, sessionsDir, err := ompHarness()
+// still written. Files Find skipped are noted on stderr and never fail.
+func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []error {
+	h, err := ompHarness()
 	if err != nil {
 		return []error{err}
 	}
@@ -99,15 +99,17 @@ func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
 		return []error{err}
 	}
 
-	type found struct {
-		ref  harness.SessionRef
-		name string
-	}
-	var refs []found
-	local, err := h.Find(ctx, worktree)
-	failures := appendErrs(nil, err)
-	for _, ref := range local {
-		refs = append(refs, found{ref, filepath.Join(sessionsDir, filepath.FromSlash(ref.Path))})
+	var failures []error
+	refs, err := h.Find(ctx, worktree)
+	var fe *harness.FindError
+	switch {
+	case errors.As(err, &fe):
+		failures = append(failures, fe.Failed...)
+		for _, e := range fe.Skipped {
+			fmt.Fprintf(stderr, "note: %v\n", e)
+		}
+	case err != nil:
+		failures = append(failures, err)
 	}
 	for _, spec := range o.imports {
 		path, err := parseImport(spec, h.Name())
@@ -126,28 +128,26 @@ func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
 			failures = append(failures, fmt.Errorf("import %s: %w", path, err))
 			continue
 		}
-		for _, ref := range imported {
-			refs = append(refs, found{ref, path + ":" + ref.Path})
-		}
+		refs = append(refs, imported...)
 	}
 
 	var kept []session
 	byID := map[string]int{}
 	skipped := 0
-	for _, f := range refs {
+	for _, ref := range refs {
 		if err := ctx.Err(); err != nil {
 			return append(failures, err)
 		}
-		t, err := h.Read(f.ref)
+		t, err := h.Read(ref)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: %w", f.name, err))
+			failures = append(failures, err)
 			continue
 		}
 		if len(t.Turns) == 0 && len(t.Abandoned) == 0 {
 			skipped++
 			continue
 		}
-		s := session{t: t, name: f.name}
+		s := session{t: t, ref: ref}
 		i, seen := byID[t.ID]
 		if !seen {
 			byID[t.ID] = len(kept)
@@ -158,7 +158,7 @@ func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
 		if t.Ended.After(kept[i].t.Ended) {
 			loser, kept[i] = kept[i], s
 		}
-		fmt.Fprintf(stdout, "duplicate %s %s\n", loser.t.Source, loser.t.ID)
+		fmt.Fprintf(stdout, "duplicate %s\n", loser.ref.Name)
 	}
 
 	meta.Archived = time.Now().UTC()
@@ -166,7 +166,7 @@ func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
 	for _, s := range kept {
 		path, res, err := archive.Write(dest, meta, s.t, o.dryRun)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: archive: %w", s.name, err))
+			failures = append(failures, fmt.Errorf("%s: archive: %w", s.ref.Name, err))
 			continue
 		}
 		counts[res]++
@@ -182,21 +182,6 @@ func (o *archiveOpts) archive(ctx context.Context, stdout io.Writer) []error {
 			counts[archive.Unchanged], skipped, len(failures))
 	}
 	return failures
-}
-
-// appendErrs appends err to errs, one entry per error when err joins several
-// (a harness reporting per-file failures alongside the refs it did find).
-func appendErrs(errs []error, err error) []error {
-	if err == nil {
-		return errs
-	}
-	if j, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, e := range j.Unwrap() {
-			errs = appendErrs(errs, e)
-		}
-		return errs
-	}
-	return append(errs, err)
 }
 
 // resolve fills in the worktree and the archive metadata, asking git only
@@ -258,22 +243,22 @@ func (o *archiveOpts) destination() (string, error) {
 	return cfg.Dest, nil
 }
 
-// ompHarness reads from FOYLE_OMP_HOME, or ~/.omp. sessionsDir is the
-// absolute directory its local refs' paths are relative to, for naming
-// sessions in messages.
-func ompHarness() (h harness.Harness, sessionsDir string, err error) {
+// ompHarness reads from FOYLE_OMP_HOME, or ~/.omp, made absolute so the
+// sessions' names are.
+func ompHarness() (harness.Harness, error) {
 	home := os.Getenv("FOYLE_OMP_HOME")
 	if home == "" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
-			return nil, "", fmt.Errorf("omp home: %w", err)
+			return nil, fmt.Errorf("omp home: %w", err)
 		}
 		home = filepath.Join(userHome, ".omp")
 	}
-	if home, err = filepath.Abs(home); err != nil {
-		return nil, "", fmt.Errorf("omp home: %w", err)
+	home, err := filepath.Abs(home)
+	if err != nil {
+		return nil, fmt.Errorf("omp home: %w", err)
 	}
-	return omp.New(home), filepath.Join(home, "agent", "sessions"), nil
+	return omp.New(home), nil
 }
 
 // parseImport returns the absolute path of one <harness>=<path>; known is
