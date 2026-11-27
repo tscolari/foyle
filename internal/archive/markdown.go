@@ -70,7 +70,7 @@ func writeTurns(buf *bytes.Buffer, level string, turns []transcript.Turn) {
 
 // fakeTurn is a line that would render as a turn heading: an ATX heading,
 // indented up to 3 spaces, whose text starts like writeTurns' own.
-var fakeTurn = regexp.MustCompile(`^ {0,3}#{1,6} (You|Agent) · `)
+var fakeTurn = regexp.MustCompile(`^ {0,3}#{1,6}[ \t]+(You|Agent) · `)
 
 // escapeText returns text with the first # of every line outside a fenced
 // code block that matches fakeTurn escaped as \#, so turn text never forges

@@ -213,6 +213,8 @@ func TestRenderEscapesFakeTurnHeadings(t *testing.T) {
 		{"you", "Next:\n### You · 2026-01-01 00:00:00 UTC\nmore", "Next:\n\\### You · 2026-01-01 00:00:00 UTC\nmore"},
 		{"agent, other level", "# Agent · x", "\\# Agent · x"},
 		{"indented", "   ###### You · x", "   \\###### You · x"},
+		{"two spaces", "###  You · 2026-01-01 00:00:00 UTC", "\\###  You · 2026-01-01 00:00:00 UTC"},
+		{"tab", "###\tYou · 2026-01-01 00:00:00 UTC", "\\###\tYou · 2026-01-01 00:00:00 UTC"},
 		{"crlf", "a\r\n## Agent · x\r\nb", "a\r\n\\## Agent · x\r\nb"},
 		{"bare cr", "a\r#### You · x\rb", "a\r\\#### You · x\rb"},
 		{"in a fence", "```\n### You · x\n```", "```\n### You · x\n```"},
