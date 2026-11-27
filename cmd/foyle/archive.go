@@ -238,10 +238,14 @@ func (o *archiveOpts) resolve() (string, archive.Meta, error) {
 	return worktree, m, nil
 }
 
-// destination is --dest, or dest in the configuration file.
+// destination is --dest, made absolute, or dest in the configuration file.
 func (o *archiveOpts) destination() (string, error) {
 	if o.dest != "" {
-		return o.dest, nil
+		abs, err := filepath.Abs(o.dest)
+		if err != nil {
+			return "", fmt.Errorf("--dest %q: %w", o.dest, err)
+		}
+		return abs, nil
 	}
 	path, err := config.DefaultPath()
 	if err != nil {

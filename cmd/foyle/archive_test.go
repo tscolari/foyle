@@ -423,6 +423,17 @@ func TestArchiveDestFromConfig(t *testing.T) {
 	require.FileExists(t, filepath.Join(f.home, "archive", "app", "1234", "2026-01-02T03-04-15Z-omp-sess-0001.md"))
 }
 
+// A relative --dest is taken from the current directory and made absolute.
+func TestArchiveRelativeDest(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", filepath.Join("..", "dest"))
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+}
+
 func TestArchiveTicketRefusal(t *testing.T) {
 	f := newFixture(t)
 	f.local(t, f.app, "s1.jsonl", sessionJSONL(t, "sess-0001", f.app, 10))

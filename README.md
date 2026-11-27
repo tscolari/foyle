@@ -43,7 +43,9 @@ file's `foyle` field.
 `~/.config/foyle/config` holds one `key=value` per line. Blank lines and lines
 starting with `#` are ignored. The file is optional, and foyle reads it only
 when `--dest` isn't given. Its one key is `dest`, the directory archives go
-under. A leading `~` is expanded to your home directory.
+under. A leading `~` is expanded to your home directory. `dest` must be an
+absolute path once `~` is expanded; a relative `--dest` is taken from the
+current directory.
 
 ```
 # where foyle archive writes

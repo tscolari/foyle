@@ -44,6 +44,16 @@ func TestLoadRejectsMalformedLine(t *testing.T) {
 	require.Contains(t, err.Error(), "line 3")
 }
 
+// The hook runs inside the worktree it's about to delete: a relative dest
+// would put the archive there.
+func TestLoadRejectsRelativeDest(t *testing.T) {
+	path := writeConfig(t, "# comment\ndest=archive\n")
+	_, err := config.Load(path)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), path+" line 2")
+	require.Contains(t, err.Error(), "absolute")
+}
+
 func TestDefaultPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

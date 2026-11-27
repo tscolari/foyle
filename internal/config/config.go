@@ -57,6 +57,11 @@ func Load(path string) (Config, error) {
 			if cfg.Dest, err = expandTilde(value); err != nil {
 				return Config{}, fmt.Errorf("%s line %d: %w", path, n, err)
 			}
+			// The pre-end hook runs inside the worktree it's about to
+			// delete, so a relative dest would archive into it.
+			if !filepath.IsAbs(cfg.Dest) {
+				return Config{}, fmt.Errorf("%s line %d: dest %q is not an absolute path", path, n, value)
+			}
 		default:
 			return Config{}, fmt.Errorf("%s line %d: unknown key %q", path, n, key)
 		}
