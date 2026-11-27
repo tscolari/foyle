@@ -21,7 +21,7 @@ var base = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 func ts(n int) string { return base.Add(time.Duration(n) * time.Second).Format(time.RFC3339Nano) }
 
 // fixture is a temp git repo <root>/app on main with a linked worktree
-// <root>/wt on me/2965/rotation, an empty HOME, an omp home given through
+// <root>/wt on me/1234/fix-cache, an empty HOME, an omp home given through
 // FOYLE_OMP_HOME, and a destination that doesn't exist yet.
 type fixture struct {
 	root, app, wt, home, omp, dest string
@@ -48,7 +48,7 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, os.Mkdir(f.app, 0o755))
 	f.git(t, f.app, "init", "-q", "-b", "main")
 	f.git(t, f.app, "commit", "-q", "--allow-empty", "-m", "init")
-	f.git(t, f.app, "worktree", "add", "-q", "-b", "me/2965/rotation", f.wt)
+	f.git(t, f.app, "worktree", "add", "-q", "-b", "me/1234/fix-cache", f.wt)
 	require.NoError(t, os.Mkdir(filepath.Join(f.wt, "internal"), 0o755))
 	return f
 }
@@ -159,15 +159,15 @@ func TestArchiveWritesSessions(t *testing.T) {
 
 	r := runArchive(t, "--dest", f.dest)
 	require.Equal(t, 0, r.code, r.stderr)
-	want := f.archiveFile("2965", "sess-0001")
+	want := f.archiveFile("1234", "sess-0001")
 	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 	require.Empty(t, r.stderr)
 
 	got := readFile(t, want)
 	require.Contains(t, got, "\nrepo: app\n")
-	require.Contains(t, got, "\nticket: \"2965\"\n")
+	require.Contains(t, got, "\nticket: \"1234\"\n")
 	require.Contains(t, got, "\nworkspace: wt\n")
-	require.Contains(t, got, "\nbranch: me/2965/rotation\n")
+	require.Contains(t, got, "\nbranch: me/1234/fix-cache\n")
 	require.Contains(t, got, "\nsource: local\n")
 	require.Contains(t, got, "\nfoyle: "+version+"\n")
 }
@@ -178,18 +178,18 @@ func TestArchiveRerunUnchanged(t *testing.T) {
 	t.Chdir(f.wt)
 
 	require.Equal(t, 0, runArchive(t, "--dest", f.dest).code)
-	before := readFile(t, f.archiveFile("2965", "sess-0001"))
+	before := readFile(t, f.archiveFile("1234", "sess-0001"))
 
 	r := runArchive(t, "--dest", f.dest)
 	require.Equal(t, 0, r.code, r.stderr)
-	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 0 failed\n", r.stdout)
-	require.Equal(t, before, readFile(t, f.archiveFile("2965", "sess-0001")))
+	require.Equal(t, "unchanged "+f.archiveFile("1234", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.Equal(t, before, readFile(t, f.archiveFile("1234", "sess-0001")))
 
 	// The session grows: the file is rewritten.
 	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10, 20))
 	r = runArchive(t, "--dest", f.dest)
 	require.Equal(t, 0, r.code, r.stderr)
-	require.Equal(t, "updated "+f.archiveFile("2965", "sess-0001")+"\n0 written, 1 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.Equal(t, "updated "+f.archiveFile("1234", "sess-0001")+"\n0 written, 1 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 }
 
 func TestArchiveImportTar(t *testing.T) {
@@ -200,7 +200,7 @@ func TestArchiveImportTar(t *testing.T) {
 	// A relative import path is recorded as an absolute one.
 	r := runArchive(t, "--dest", f.dest, "--import", "omp=../"+filepath.Base(tarPath))
 	require.Equal(t, 0, r.code, r.stderr)
-	want := f.archiveFile("2965", "sess-0002")
+	want := f.archiveFile("1234", "sess-0002")
 	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 	require.Contains(t, readFile(t, want), "\nsource: import:"+tarPath+"\n")
 }
@@ -217,7 +217,7 @@ func TestArchiveImportErrors(t *testing.T) {
 			f := newFixture(t)
 			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
 			t.Chdir(f.wt)
-			wrote := "wrote " + f.archiveFile("2965", "sess-0001") + "\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n"
+			wrote := "wrote " + f.archiveFile("1234", "sess-0001") + "\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n"
 
 			// The import fails; the local session is still written.
 			r := runArchive(t, "--dest", f.dest, "--import", tc.spec)
@@ -329,7 +329,7 @@ func TestArchiveDuplicatePrefersLater(t *testing.T) {
 
 			r := runArchive(t, "--dest", f.dest, "--import", "omp="+tarPath)
 			require.Equal(t, 0, r.code, r.stderr)
-			want := f.archiveFile("2965", "sess-0001")
+			want := f.archiveFile("1234", "sess-0001")
 			require.Equal(t, "duplicate "+loser+"\nwrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 			require.Contains(t, readFile(t, want), "\nsource: "+wantSource+"\n")
 		})
@@ -352,12 +352,12 @@ func TestArchiveCorruptHeaderInOwnDir(t *testing.T) {
 	require.Equal(t, 1, r.code)
 	require.True(t, strings.HasPrefix(r.stderr, name+": "), r.stderr)
 	require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
-	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
 
 	r = runArchive(t, "--dest", f.dest, "--force")
 	require.Equal(t, 0, r.code)
 	require.True(t, strings.HasPrefix(r.stderr, "warning: "+name+": "), r.stderr)
-	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 1 failed\n", r.stdout)
+	require.Equal(t, "unchanged "+f.archiveFile("1234", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 1 failed\n", r.stdout)
 }
 
 // A corrupt file in a sibling workspace's directory can't be attributed: it's
@@ -374,8 +374,8 @@ func TestArchiveCorruptSiblingNoted(t *testing.T) {
 	require.Equal(t, 0, r.code, r.stderr)
 	require.True(t, strings.HasPrefix(r.stderr, "note: "+name+": "), r.stderr)
 	require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
-	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
-	require.FileExists(t, f.archiveFile("2965", "sess-0001"))
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
 }
 
 func TestArchiveNoSessions(t *testing.T) {
@@ -396,7 +396,7 @@ func TestArchiveSkipsEmptySessions(t *testing.T) {
 
 	r := runArchive(t, "--dest", f.dest)
 	require.Equal(t, 0, r.code, r.stderr)
-	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0002")+"\n1 written, 0 updated, 0 unchanged, 1 skipped, 0 failed\n", r.stdout)
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0002")+"\n1 written, 0 updated, 0 unchanged, 1 skipped, 0 failed\n", r.stdout)
 }
 
 func TestArchiveNoDest(t *testing.T) {
@@ -420,7 +420,7 @@ func TestArchiveDestFromConfig(t *testing.T) {
 
 	r := runArchive(t)
 	require.Equal(t, 0, r.code, r.stderr)
-	require.FileExists(t, filepath.Join(f.home, "archive", "app", "2965", "2026-01-02T03-04-15Z-omp-sess-0001.md"))
+	require.FileExists(t, filepath.Join(f.home, "archive", "app", "1234", "2026-01-02T03-04-15Z-omp-sess-0001.md"))
 }
 
 func TestArchiveTicketRefusal(t *testing.T) {
@@ -433,9 +433,9 @@ func TestArchiveTicketRefusal(t *testing.T) {
 	require.Equal(t, "cannot tell the ticket from branch main; pass --ticket\n", r.stderr)
 	require.NoDirExists(t, f.dest)
 
-	r = runArchive(t, "--dest", f.dest, "--ticket", "2965")
+	r = runArchive(t, "--dest", f.dest, "--ticket", "1234")
 	require.Equal(t, 0, r.code, r.stderr)
-	require.Contains(t, readFile(t, f.archiveFile("2965", "sess-0001")), "\nbranch: main\n")
+	require.Contains(t, readFile(t, f.archiveFile("1234", "sess-0001")), "\nbranch: main\n")
 }
 
 func TestArchiveUnsafeTicket(t *testing.T) {
@@ -475,13 +475,13 @@ func TestArchiveUnreadableSession(t *testing.T) {
 	require.Equal(t, 1, r.code)
 	name := filepath.Join(f.ompDir(f.wt), "s2.jsonl")
 	require.True(t, strings.HasPrefix(r.stderr, name+": "), r.stderr)
-	require.Equal(t, "wrote "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
-	require.FileExists(t, f.archiveFile("2965", "sess-0001"))
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 1 failed\n", r.stdout)
+	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
 
 	r = runArchive(t, "--dest", f.dest, "--force")
 	require.Equal(t, 0, r.code)
 	require.True(t, strings.HasPrefix(r.stderr, "warning: "+name+": "), r.stderr)
-	require.Equal(t, "unchanged "+f.archiveFile("2965", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 1 failed\n", r.stdout)
+	require.Equal(t, "unchanged "+f.archiveFile("1234", "sess-0001")+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 1 failed\n", r.stdout)
 }
 
 func TestArchiveDryRun(t *testing.T) {
@@ -491,7 +491,7 @@ func TestArchiveDryRun(t *testing.T) {
 
 	r := runArchive(t, "--dest", f.dest, "--dry-run")
 	require.Equal(t, 0, r.code, r.stderr)
-	require.Equal(t, "would write "+f.archiveFile("2965", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.Equal(t, "would write "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 	require.NoDirExists(t, f.dest)
 }
 
@@ -503,7 +503,7 @@ func TestArchiveFromSubdirectory(t *testing.T) {
 
 	r := runArchive(t, "--dest", f.dest)
 	require.Equal(t, 0, r.code, r.stderr)
-	want := f.archiveFile("2965", "sess-0001")
+	want := f.archiveFile("1234", "sess-0001")
 	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 	require.Contains(t, readFile(t, want), "\nworkspace: wt\n")
 }
@@ -516,8 +516,8 @@ func TestArchiveWorktreeGone(t *testing.T) {
 		args       []string
 		wantBranch string
 	}{
-		{name: "branch", args: []string{"--branch", "me/2965/rotation"}, wantBranch: "me/2965/rotation"},
-		{name: "ticket", args: []string{"--ticket", "2965"}, wantBranch: `""`},
+		{name: "branch", args: []string{"--branch", "me/1234/fix-cache"}, wantBranch: "me/1234/fix-cache"},
+		{name: "ticket", args: []string{"--ticket", "1234"}, wantBranch: `""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -527,7 +527,7 @@ func TestArchiveWorktreeGone(t *testing.T) {
 
 			r := runArchive(t, append([]string{"--dest", f.dest, "--worktree", f.wt, "--repo", "app"}, tc.args...)...)
 			require.Equal(t, 0, r.code, r.stderr)
-			want := f.archiveFile("2965", "sess-0001")
+			want := f.archiveFile("1234", "sess-0001")
 			require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
 			got := readFile(t, want)
 			require.Contains(t, got, "\nworkspace: wt\n")
@@ -542,7 +542,7 @@ func TestArchiveWorktreeGoneNeedsRepo(t *testing.T) {
 	require.NoError(t, os.RemoveAll(f.wt))
 	t.Chdir(f.root)
 
-	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--branch", "me/2965/rotation")
+	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--branch", "me/1234/fix-cache")
 	require.Equal(t, 1, r.code)
 	require.Contains(t, r.stderr, "repo name")
 }

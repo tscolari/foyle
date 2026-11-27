@@ -27,10 +27,10 @@ func at(s string) time.Time {
 
 func sampleMeta() archive.Meta {
 	return archive.Meta{
-		Repo:      "teleport",
-		Ticket:    "2965",
-		Workspace: "2965-fix-cache",
-		Branch:    "me/2965/fix-cache",
+		Repo:      "app",
+		Ticket:    "1234",
+		Workspace: "1234-fix-cache",
+		Branch:    "me/1234/fix-cache",
 		Archived:  at("2026-11-27T15:02:11Z"),
 		Version:   "v0.1.0",
 	}
@@ -41,7 +41,7 @@ func sampleTranscript() transcript.Transcript {
 		Harness:      "omp",
 		ID:           "abc",
 		Title:        "Fix the cache eviction",
-		Cwd:          "~/work/2965-fix-cache",
+		Cwd:          "~/work/1234-fix-cache",
 		Source:       "local",
 		SourceSHA256: "sha-one",
 		Started:      at("2026-11-26T14:44:12Z"),
@@ -80,7 +80,7 @@ func TestPathLayout(t *testing.T) {
 	dest := t.TempDir()
 	p, err := archive.Path(dest, sampleMeta(), sampleTranscript())
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join(dest, "teleport", "2965", "2026-11-26T14-44-12Z-omp-abc.md"), p)
+	require.Equal(t, filepath.Join(dest, "app", "1234", "2026-11-26T14-44-12Z-omp-abc.md"), p)
 }
 
 func TestPathUsesUTC(t *testing.T) {
@@ -88,7 +88,7 @@ func TestPathUsesUTC(t *testing.T) {
 	tr.Started = at("2026-11-26T15:44:12+01:00")
 	p, err := archive.Path("dest", sampleMeta(), tr)
 	require.NoError(t, err)
-	require.Equal(t, filepath.Join("dest", "teleport", "2965", "2026-11-26T14-44-12Z-omp-abc.md"), p)
+	require.Equal(t, filepath.Join("dest", "app", "1234", "2026-11-26T14-44-12Z-omp-abc.md"), p)
 }
 
 func TestPathRejectsUnsafe(t *testing.T) {
@@ -137,11 +137,11 @@ func TestRenderFrontmatterOrderAndFields(t *testing.T) {
 		{"harness", "omp"},
 		{"session", "abc"},
 		{"title", "Fix the cache eviction"},
-		{"repo", "teleport"},
-		{"ticket", "2965"},
-		{"workspace", "2965-fix-cache"},
-		{"branch", "me/2965/fix-cache"},
-		{"cwd", "~/work/2965-fix-cache"},
+		{"repo", "app"},
+		{"ticket", "1234"},
+		{"workspace", "1234-fix-cache"},
+		{"branch", "me/1234/fix-cache"},
+		{"cwd", "~/work/1234-fix-cache"},
 		{"source", "local"},
 		{"started", "2026-11-26T14:44:12Z"},
 		{"ended", "2026-11-26T16:10:03Z"},
@@ -171,7 +171,7 @@ func TestRenderFrontmatterOrderAndFields(t *testing.T) {
 	}
 	fm, _ := splitFrontmatter(t, out)
 	require.NoError(t, yaml.Unmarshal([]byte(fm), &typed))
-	require.Equal(t, "2965", typed.Ticket)
+	require.Equal(t, "1234", typed.Ticket)
 	require.True(t, typed.Started.Equal(at("2026-11-26T14:44:12Z")))
 
 	require.Equal(t, "\n# Fix the cache eviction\n\n"+

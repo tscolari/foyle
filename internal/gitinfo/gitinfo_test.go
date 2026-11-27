@@ -15,9 +15,9 @@ func TestTicket(t *testing.T) {
 	for _, tc := range []struct {
 		branch, want, err string
 	}{
-		{branch: "me/2965/x", want: "2965"},
+		{branch: "me/1234/x", want: "1234"},
 		{branch: "me/SOM-123/x", want: "SOM-123"},
-		{branch: "me/2965/x/y", want: "2965"},
+		{branch: "me/1234/x/y", want: "1234"},
 		{branch: "main", err: "cannot tell the ticket from branch main; pass --ticket"},
 		{branch: "a/b", err: "cannot tell the ticket from branch a/b; pass --ticket"},
 		{branch: "a//b", err: "cannot tell the ticket from branch a//b; pass --ticket"},
@@ -44,7 +44,7 @@ func git(t *testing.T, dir string, args ...string) {
 }
 
 // linkedWorktree makes <root>/app with one commit on main and a linked
-// worktree <root>/wt on branch me/2965/rotation, and returns root.
+// worktree <root>/wt on branch me/1234/fix-cache, and returns root.
 func linkedWorktree(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -53,7 +53,7 @@ func linkedWorktree(t *testing.T) string {
 	require.NoError(t, os.Mkdir(app, 0o755))
 	git(t, app, "init", "-q", "-b", "main")
 	git(t, app, "commit", "-q", "--allow-empty", "-m", "init")
-	git(t, app, "worktree", "add", "-q", "-b", "me/2965/rotation", filepath.Join(root, "wt"))
+	git(t, app, "worktree", "add", "-q", "-b", "me/1234/fix-cache", filepath.Join(root, "wt"))
 	return root
 }
 
@@ -81,7 +81,7 @@ func TestToplevelAndBranch(t *testing.T) {
 
 	branch, err := gitinfo.Branch(wt)
 	require.NoError(t, err)
-	require.Equal(t, "me/2965/rotation", branch)
+	require.Equal(t, "me/1234/fix-cache", branch)
 }
 
 func TestNotARepository(t *testing.T) {

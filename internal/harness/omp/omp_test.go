@@ -141,17 +141,17 @@ func TestName(t *testing.T) {
 func TestFindByRecordedCwd(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
-	session(t, home, "-2965-x-internal", "b.jsonl", "/w/2965-x/internal")
-	session(t, home, "-2965-x-v2", "c.jsonl", "/w/2965-x-v2")
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	session(t, home, "-1234-x-internal", "b.jsonl", "/w/1234-x/internal")
+	session(t, home, "-1234-x-v2", "c.jsonl", "/w/1234-x-v2")
 	session(t, home, "-2382-y", "d.jsonl", "/w/2382-y")
 	// A directory name that passes the prefix filter but whose sessions
 	// were recorded elsewhere is filtered out by cwd.
-	session(t, home, "-2965-x", "e.jsonl", "/w/2965-x-v2")
+	session(t, home, "-1234-x", "e.jsonl", "/w/1234-x-v2")
 
-	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
 	require.NoError(t, err)
-	require.Equal(t, []string{"-2965-x/a.jsonl", "-2965-x-internal/b.jsonl"}, paths(refs))
+	require.Equal(t, []string{"-1234-x/a.jsonl", "-1234-x-internal/b.jsonl"}, paths(refs))
 	for _, r := range refs {
 		require.Equal(t, "local", r.Source)
 		_, err := omp.New(home).Read(r)
@@ -162,13 +162,13 @@ func TestFindByRecordedCwd(t *testing.T) {
 func TestFindOutsideHome(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "--opt-2965-x--", "a.jsonl", "/opt/2965-x")
-	session(t, home, "--opt-2965-x-internal--", "b.jsonl", "/opt/2965-x/internal")
-	session(t, home, "--opt-2965-x-v2--", "c.jsonl", "/opt/2965-x-v2")
+	session(t, home, "--opt-1234-x--", "a.jsonl", "/opt/1234-x")
+	session(t, home, "--opt-1234-x-internal--", "b.jsonl", "/opt/1234-x/internal")
+	session(t, home, "--opt-1234-x-v2--", "c.jsonl", "/opt/1234-x-v2")
 
-	refs, err := omp.New(home).Find(t.Context(), "/opt/2965-x")
+	refs, err := omp.New(home).Find(t.Context(), "/opt/1234-x")
 	require.NoError(t, err)
-	require.Equal(t, []string{"--opt-2965-x--/a.jsonl", "--opt-2965-x-internal--/b.jsonl"}, paths(refs))
+	require.Equal(t, []string{"--opt-1234-x--/a.jsonl", "--opt-1234-x-internal--/b.jsonl"}, paths(refs))
 }
 
 func TestFindResolvesSymlinks(t *testing.T) {
@@ -177,19 +177,19 @@ func TestFindResolvesSymlinks(t *testing.T) {
 	t.Setenv("TMPDIR", "/no-such-tmp") // userHome is under the real temp root
 	real, err := filepath.EvalSymlinks(userHome)
 	require.NoError(t, err)
-	wt := filepath.Join(real, "work", "2965-x")
+	wt := filepath.Join(real, "work", "1234-x")
 	require.NoError(t, os.MkdirAll(filepath.Join(wt, "internal"), 0o700))
 	require.NoError(t, os.Symlink(filepath.Join(real, "work"), filepath.Join(real, "link")))
 
 	home := t.TempDir()
-	session(t, home, "-work-2965-x", "a.jsonl", wt)
+	session(t, home, "-work-1234-x", "a.jsonl", wt)
 	// cwd recorded through the link resolves to the worktree too.
-	session(t, home, "-work-2965-x", "b.jsonl", filepath.Join(real, "link", "2965-x", "internal"))
-	session(t, home, "-work-2965-x-v2", "c.jsonl", wt+"-v2")
+	session(t, home, "-work-1234-x", "b.jsonl", filepath.Join(real, "link", "1234-x", "internal"))
+	session(t, home, "-work-1234-x-v2", "c.jsonl", wt+"-v2")
 
-	refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "2965-x")+"/")
+	refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "1234-x")+"/")
 	require.NoError(t, err)
-	require.Equal(t, []string{"-work-2965-x/a.jsonl", "-work-2965-x/b.jsonl"}, paths(refs))
+	require.Equal(t, []string{"-work-1234-x/a.jsonl", "-work-1234-x/b.jsonl"}, paths(refs))
 }
 
 // A worktree deleted after its sessions were recorded, reached through a
@@ -204,19 +204,19 @@ func TestFindDeletedWorktreeUnderSymlink(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.MkdirAll(filepath.Join(real, "work"), 0o700))
 			require.NoError(t, os.Symlink(filepath.Join(real, "work"), filepath.Join(real, "link")))
-			wt := filepath.Join(real, "work", "2965-x") // never created: deleted
+			wt := filepath.Join(real, "work", "1234-x") // never created: deleted
 			cwd := wt
 			if recordVia {
-				cwd = filepath.Join(userHome, "link", "2965-x")
+				cwd = filepath.Join(userHome, "link", "1234-x")
 			}
 
 			home := t.TempDir()
-			session(t, home, "-work-2965-x", "a.jsonl", cwd)
-			session(t, home, "-work-2965-x-v2", "c.jsonl", wt+"-v2")
+			session(t, home, "-work-1234-x", "a.jsonl", cwd)
+			session(t, home, "-work-1234-x-v2", "c.jsonl", wt+"-v2")
 
-			refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "2965-x"))
+			refs, err := omp.New(home).Find(t.Context(), filepath.Join(userHome, "link", "1234-x"))
 			require.NoError(t, err)
-			require.Equal(t, []string{"-work-2965-x/a.jsonl"}, paths(refs))
+			require.Equal(t, []string{"-work-1234-x/a.jsonl"}, paths(refs))
 		})
 	}
 }
@@ -224,17 +224,17 @@ func TestFindDeletedWorktreeUnderSymlink(t *testing.T) {
 func TestFindSkipsSubagentDirs(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
-	session(t, home, filepath.Join("-2965-x", "a"), "sub.jsonl", "/w/2965-x")
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	session(t, home, filepath.Join("-1234-x", "a"), "sub.jsonl", "/w/1234-x")
 
-	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
 	require.NoError(t, err)
-	require.Equal(t, []string{"-2965-x/a.jsonl"}, paths(refs))
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
 }
 
 func TestFindNoSessionsDir(t *testing.T) {
 	t.Setenv("HOME", "/w")
-	refs, err := omp.New(t.TempDir()).Find(t.Context(), "/w/2965-x")
+	refs, err := omp.New(t.TempDir()).Find(t.Context(), "/w/1234-x")
 	require.NoError(t, err)
 	require.Empty(t, refs)
 }
@@ -260,7 +260,7 @@ func TestImportedSkipsSubdirs(t *testing.T) {
 func conversation(t *testing.T) []byte {
 	return jsonl(t,
 		title("Synthetic title"),
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		modelChange("m1", 1),
 		custom("c1", "m1", 2, "date-cwd-reminder"),
 		message("d1", "c1", 3, "developer", "", text("developer text")),
@@ -289,7 +289,7 @@ func TestReadKeepsOnlyConversation(t *testing.T) {
 	require.Equal(t, "omp", tr.Harness)
 	require.Equal(t, "sess-0001", tr.ID)
 	require.Equal(t, "Synthetic title", tr.Title)
-	require.Equal(t, "/w/2965-x", tr.Cwd)
+	require.Equal(t, "/w/1234-x", tr.Cwd)
 	require.Equal(t, "local", tr.Source)
 	require.Equal(t, at(4), tr.Started)
 	require.Equal(t, at(11), tr.Ended)
@@ -308,7 +308,7 @@ func TestReadSourceSHA256(t *testing.T) {
 
 func TestReadSkillWithoutArgs(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		customMessage("s1", "", 1, "skill-prompt", "user", rec{"name": "brainstorming", "path": "/skills/b.md", "prompt": "SKILL BODY"}),
 	))
 	require.NoError(t, err)
@@ -317,7 +317,7 @@ func TestReadSkillWithoutArgs(t *testing.T) {
 
 func TestReadUnknownUserCustomMessageFails(t *testing.T) {
 	_, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		customMessage("x1", "u1", 2, "mystery-kind", "user", nil),
 	))
@@ -328,7 +328,7 @@ func TestReadUnknownUserCustomMessageFails(t *testing.T) {
 
 func TestReadMergesAgentTexts(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("first"), toolCall("read")),
 		toolResult("r1", "a1", 3),
@@ -347,7 +347,7 @@ func TestReadMergesAgentTexts(t *testing.T) {
 
 func TestReadModelsFromKeptRepliesOnly(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		modelUsage("mu1", "u1", 2, "synthetic/side", "cache-warm"),
 		assistant("a1", "mu1", 3, "synthetic/tools-only", toolCall("read")),
@@ -364,7 +364,7 @@ func TestReadModelsFromKeptRepliesOnly(t *testing.T) {
 
 func TestReadAbandonedBranch(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		modelChange("m1", 1),
 		user("u1", "m1", 2, "hi"),
 		assistant("a1", "u1", 3, "synthetic/model-a", text("hello")),
@@ -394,7 +394,7 @@ func TestReadAbandonedBranch(t *testing.T) {
 
 func TestReadAbandonedBranchWithoutKeptTurnsIsDropped(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", toolCall("read")),
 		toolResult("r1", "a1", 3),
@@ -410,7 +410,7 @@ func TestReadAbandonedBranchWithoutKeptTurnsIsDropped(t *testing.T) {
 
 func TestReadFirstPromptRewound(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		modelChange("m1", 1),
 		user("u1", "m1", 2, "first try"),
 		user("u2", "m1", 3, "second try"),
@@ -423,7 +423,7 @@ func TestReadFirstPromptRewound(t *testing.T) {
 
 func TestReadTruncatedLastLine(t *testing.T) {
 	data := jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("answer")),
 	)
@@ -437,7 +437,7 @@ func TestReadTruncatedLastLine(t *testing.T) {
 }
 
 func TestReadMalformedLineFails(t *testing.T) {
-	data := jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"))
+	data := jsonl(t, header("/w/1234-x"), user("u1", "", 1, "hi"))
 	data = append(data, []byte("{not json\n")...)
 	data = append(data, jsonl(t, user("u2", "u1", 2, "again"))...)
 	_, err := read(t, data)
@@ -446,7 +446,7 @@ func TestReadMalformedLineFails(t *testing.T) {
 }
 
 func TestReadMalformedLastLineWithNewlineFails(t *testing.T) {
-	data := jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"))
+	data := jsonl(t, header("/w/1234-x"), user("u1", "", 1, "hi"))
 	data = append(data, []byte("{not json\n")...)
 	_, err := read(t, data)
 	require.Error(t, err)
@@ -456,7 +456,7 @@ func TestReadMalformedLastLineWithNewlineFails(t *testing.T) {
 func TestReadNoTurns(t *testing.T) {
 	tr, err := read(t, jsonl(t,
 		title("t"),
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		modelChange("m1", 1),
 		custom("c1", "m1", 2, "date-cwd-reminder"),
 	))
@@ -472,24 +472,24 @@ func TestFindUnderTempDir(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	canonTmp, err := filepath.EvalSymlinks(tmp)
 	require.NoError(t, err)
-	wt := filepath.Join(canonTmp, "2965-x")
+	wt := filepath.Join(canonTmp, "1234-x")
 	require.NoError(t, os.MkdirAll(wt, 0o700))
 
 	home := t.TempDir()
-	session(t, home, "-tmp-2965-x", "a.jsonl", wt)
-	session(t, home, "-tmp-2965-x-internal", "b.jsonl", filepath.Join(wt, "internal"))
-	session(t, home, "-tmp-2965-x-v2", "c.jsonl", wt+"-v2")
+	session(t, home, "-tmp-1234-x", "a.jsonl", wt)
+	session(t, home, "-tmp-1234-x-internal", "b.jsonl", filepath.Join(wt, "internal"))
+	session(t, home, "-tmp-1234-x-v2", "c.jsonl", wt+"-v2")
 
-	refs, err := omp.New(home).Find(t.Context(), filepath.Join(tmp, "2965-x"))
+	refs, err := omp.New(home).Find(t.Context(), filepath.Join(tmp, "1234-x"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"-tmp-2965-x/a.jsonl", "-tmp-2965-x-internal/b.jsonl"}, paths(refs))
+	require.Equal(t, []string{"-tmp-1234-x/a.jsonl", "-tmp-1234-x-internal/b.jsonl"}, paths(refs))
 }
 
 func TestReadLeafFromActiveLeafID(t *testing.T) {
 	side := modelUsage("mu1", "a1", 5, "synthetic/side", "recap")
 	side["activeLeafId"] = "a2"
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
 		user("u2", "a1", 3, "more"),
@@ -510,7 +510,7 @@ func TestReadNullActiveLeafID(t *testing.T) {
 	side := modelUsage("mu1", "a1", 3, "synthetic/side", "title")
 	side["activeLeafId"] = nil
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
 		side,
@@ -529,7 +529,7 @@ func TestReadHiddenUserCompanionsDropped(t *testing.T) {
 	img := customMessage("x2", "x1", 3, "image-attachment", "user", nil)
 	img["display"] = false
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		notice,
 		img,
@@ -547,7 +547,7 @@ func TestReadImageParts(t *testing.T) {
 	skill := customMessage("s1", "u2", 4, "skill-prompt", "user", rec{"name": "review", "args": "this", "prompt": "SKILL BODY"})
 	skill["content"] = []rec{text("SKILL BODY"), image}
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		message("u1", "", 1, "user", "", text("look"), image),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("seen")),
 		message("u2", "a1", 3, "user", "", image),
@@ -564,7 +564,7 @@ func TestReadImageParts(t *testing.T) {
 
 func TestReadBranchSummaryKeepsTree(t *testing.T) {
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
 		rec{"type": "branch_summary", "id": "b1", "parentId": "a1", "timestamp": ts(3), "summary": "summary text", "fromId": "a1"},
@@ -585,7 +585,7 @@ func TestReadDanglingActiveLeafIDFallsBack(t *testing.T) {
 	side := modelUsage("mu1", "u1", 3, "synthetic/side", "title")
 	side["activeLeafId"] = "missing"
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
 		side,
@@ -605,7 +605,7 @@ func TestReadDanglingActiveLeafIDFallsBackToSelfSelected(t *testing.T) {
 	a1["activeLeafId"] = "u1" // selects another record
 	side := modelUsage("mu1", "a1", 3, "synthetic/side", "title")
 	side["activeLeafId"] = "missing"
-	tr, err := read(t, jsonl(t, header("/w/2965-x"), u1, a1, side))
+	tr, err := read(t, jsonl(t, header("/w/1234-x"), u1, a1, side))
 	require.NoError(t, err)
 	require.Equal(t, []transcript.Turn{{Who: "You", At: at(1), Text: "hi"}}, tr.Turns)
 }
@@ -615,7 +615,7 @@ func TestReadDanglingActiveLeafIDWithoutFallbackIsEmpty(t *testing.T) {
 	u1["activeLeafId"] = "mu1"
 	side := modelUsage("mu1", "u1", 2, "synthetic/side", "title")
 	side["activeLeafId"] = "missing"
-	tr, err := read(t, jsonl(t, header("/w/2965-x"), u1, side))
+	tr, err := read(t, jsonl(t, header("/w/1234-x"), u1, side))
 	require.NoError(t, err)
 	require.Empty(t, tr.Turns)
 }
@@ -624,7 +624,7 @@ func TestReadNonStringActiveLeafIDFallsBack(t *testing.T) {
 	side := modelUsage("mu1", "u1", 3, "synthetic/side", "title")
 	side["activeLeafId"] = 7
 	tr, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		user("u1", "", 1, "hi"),
 		assistant("a1", "u1", 2, "synthetic/model-a", text("hello")),
 		side,
@@ -639,11 +639,11 @@ func TestReadNonStringActiveLeafIDFallsBack(t *testing.T) {
 func TestFindCorruptFileInOwnDirOutsideHomeFails(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "--opt-2965-x--", "a.jsonl", "/opt/2965-x")
-	bad := corrupt(t, home, "--opt-2965-x--", "b.jsonl")
+	session(t, home, "--opt-1234-x--", "a.jsonl", "/opt/1234-x")
+	bad := corrupt(t, home, "--opt-1234-x--", "b.jsonl")
 
-	refs, err := omp.New(home).Find(t.Context(), "/opt/2965-x")
-	require.Equal(t, []string{"--opt-2965-x--/a.jsonl"}, paths(refs))
+	refs, err := omp.New(home).Find(t.Context(), "/opt/1234-x")
+	require.Equal(t, []string{"--opt-1234-x--/a.jsonl"}, paths(refs))
 	fe := findError(t, err)
 	require.Len(t, fe.Failed, 1)
 	require.Empty(t, fe.Skipped)
@@ -662,7 +662,7 @@ func TestReadCollabPrompt(t *testing.T) {
 	withFrom["content"] = "please check"
 	bare := customMessage("c2", "c1", 3, "collab-prompt", "user", nil)
 	bare["content"] = []rec{text("second"), text("part")}
-	tr, err := read(t, jsonl(t, header("/w/2965-x"), user("u1", "", 1, "hi"), withFrom, bare))
+	tr, err := read(t, jsonl(t, header("/w/1234-x"), user("u1", "", 1, "hi"), withFrom, bare))
 	require.NoError(t, err)
 	require.Equal(t, []transcript.Turn{
 		{Who: "You", At: at(1), Text: "hi"},
@@ -673,7 +673,7 @@ func TestReadCollabPrompt(t *testing.T) {
 
 func TestReadSkillWithoutNameFails(t *testing.T) {
 	_, err := read(t, jsonl(t,
-		header("/w/2965-x"),
+		header("/w/1234-x"),
 		customMessage("s1", "", 1, "skill-prompt", "user", rec{"args": "x"}),
 	))
 	require.Error(t, err)
@@ -681,7 +681,7 @@ func TestReadSkillWithoutNameFails(t *testing.T) {
 }
 
 func TestReadErrorStartsWithImportedName(t *testing.T) {
-	data := append(jsonl(t, header("/w/2965-x")), []byte("{corrupt\n")...)
+	data := append(jsonl(t, header("/w/1234-x")), []byte("{corrupt\n")...)
 	fsys := fstest.MapFS{"a.jsonl": {Data: data}}
 	h := omp.New(t.TempDir())
 	refs, err := h.Imported(fsys, "import:/x/s.tar")
@@ -696,7 +696,7 @@ func TestReadErrorStartsWithImportedName(t *testing.T) {
 func corrupt(t *testing.T, home, dir, name string) string {
 	t.Helper()
 	p := filepath.Join(home, "agent", "sessions", dir, name)
-	writeFile(t, p, []byte("{corrupt\n"+`{"type":"session","cwd":"/w/2965-x"}`+"\n"))
+	writeFile(t, p, []byte("{corrupt\n"+`{"type":"session","cwd":"/w/1234-x"}`+"\n"))
 	return p
 }
 
@@ -710,12 +710,12 @@ func findError(t *testing.T, err error) *harness.FindError {
 func TestFindCorruptFileInOwnDirFails(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
-	bad := corrupt(t, home, "-2965-x", "b.jsonl")
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	bad := corrupt(t, home, "-1234-x", "b.jsonl")
 
-	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
-	require.Equal(t, []string{"-2965-x/a.jsonl"}, paths(refs))
-	require.Equal(t, filepath.Join(home, "agent", "sessions", "-2965-x", "a.jsonl"), refs[0].Name)
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
+	require.Equal(t, filepath.Join(home, "agent", "sessions", "-1234-x", "a.jsonl"), refs[0].Name)
 	fe := findError(t, err)
 	require.Len(t, fe.Failed, 1)
 	require.Empty(t, fe.Skipped)
@@ -725,11 +725,11 @@ func TestFindCorruptFileInOwnDirFails(t *testing.T) {
 func TestFindCorruptFileInSiblingDirSkipped(t *testing.T) {
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
-	bad := corrupt(t, home, "-2965-x-v2", "c.jsonl")
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	bad := corrupt(t, home, "-1234-x-v2", "c.jsonl")
 
-	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
-	require.Equal(t, []string{"-2965-x/a.jsonl"}, paths(refs))
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
 	fe := findError(t, err)
 	require.Empty(t, fe.Failed)
 	require.Len(t, fe.Skipped, 1)
@@ -742,13 +742,13 @@ func TestFindUnreadableFileInOwnDirFails(t *testing.T) {
 	}
 	t.Setenv("HOME", "/w")
 	home := t.TempDir()
-	session(t, home, "-2965-x", "a.jsonl", "/w/2965-x")
-	session(t, home, "-2965-x", "b.jsonl", "/w/2965-x")
-	bad := filepath.Join(home, "agent", "sessions", "-2965-x", "b.jsonl")
+	session(t, home, "-1234-x", "a.jsonl", "/w/1234-x")
+	session(t, home, "-1234-x", "b.jsonl", "/w/1234-x")
+	bad := filepath.Join(home, "agent", "sessions", "-1234-x", "b.jsonl")
 	require.NoError(t, os.Chmod(bad, 0))
 
-	refs, err := omp.New(home).Find(t.Context(), "/w/2965-x")
-	require.Equal(t, []string{"-2965-x/a.jsonl"}, paths(refs))
+	refs, err := omp.New(home).Find(t.Context(), "/w/1234-x")
+	require.Equal(t, []string{"-1234-x/a.jsonl"}, paths(refs))
 	fe := findError(t, err)
 	require.Len(t, fe.Failed, 1)
 	require.True(t, strings.HasPrefix(fe.Failed[0].Error(), bad+": "), fe.Failed[0].Error())
