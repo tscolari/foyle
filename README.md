@@ -41,9 +41,9 @@ file's `foyle` field.
 ## Configuration
 
 `~/.config/foyle/config` holds one `key=value` per line. Blank lines and lines
-starting with `#` are ignored. The file is optional, and its one key is
-`dest`, the directory archives go under. A leading `~` is expanded to your
-home directory.
+starting with `#` are ignored. The file is optional, and foyle reads it only
+when `--dest` isn't given. Its one key is `dest`, the directory archives go
+under. A leading `~` is expanded to your home directory.
 
 ```
 # where foyle archive writes
@@ -76,10 +76,11 @@ Run inside a worktree with no flags, foyle asks git for what it needs:
 | `--force` | off: report failures as warnings and exit 0 |
 
 foyle only asks git for what the flags leave out. With `--worktree`, `--repo`
-and `--branch` (or `--ticket`) it never runs git, so it works after the
-worktree directory is gone. With `--ticket` given, the branch is only
-recorded, and when git can't tell it (a detached HEAD, a removed worktree) the
-`branch` field is left empty.
+and a non-empty `--branch` it never runs git, so it works after the worktree
+directory is gone. With `--ticket` given, the branch is only recorded: when
+`--branch` is missing or empty foyle still asks git for it, and when git
+can't tell it (a detached HEAD, a removed worktree) the `branch` field is left
+empty instead of failing the run.
 
 foyle refuses to run when it can't name the folder:
 
@@ -114,7 +115,7 @@ Only what you said or asked for, and the agent's text replies:
 |---|---|
 | `type: "message"`, `role: "user"`: its `text` parts, plus `[image]` for each `image` part | a **You** turn |
 | `type: "custom_message"`, `customType: "skill-prompt"`, `attribution: "user"` | a **You** turn: `invoked <name>: <args>`, or `invoked <name>` without args, plus `[image]` for each attached image. The skill's body is left out: it's a known file and adds nothing to the record |
-| `type: "custom_message"`, `customType: "collab-prompt"`, `attribution: "user"` | a **You** turn: `from <from>: <text>`. In a collab room it can be another person's prompt, which an auditor wants to see |
+| `type: "custom_message"`, `customType: "collab-prompt"`, `attribution: "user"` | a **You** turn: its text, prefixed with `from <from>: ` when `details.from` is set. In a collab room it can be another person's prompt, which an auditor wants to see |
 | `type: "message"`, `role: "assistant"`: its `text` parts | an **Agent** turn |
 
 Everything else is dropped: `thinking` and `toolCall` parts, tool results,
@@ -234,8 +235,8 @@ looks like this worktree's, and its header can't be read) is skipped with a
 file doesn't block this one.
 
 **`--force`** reports every failure after flag parsing (the refusals above
-included) on stderr as `warning: <failure>`, and exits 0. A bad flag still
-exits 1.
+included) on stderr as `warning: <failure>`, and exits 0. A bad flag or a
+stray argument still exits 1.
 
 **`--dry-run`** finds and reads everything, then prints `would write`,
 `would update` or `unchanged` without creating or writing anything. Read
@@ -257,7 +258,9 @@ ready-made hook:
 #!/bin/sh
 set -eu
 repo=$(basename "$WORK_REPO")
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "$WORK_BRANCH"
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+# can't find the branch.
+set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
 tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
@@ -273,18 +276,22 @@ install -m 0755 examples/worktool-pre-end ~/.config/work/hooks/pre-end
 
 How it behaves under worktool:
 
-- It passes the worktree, repo and branch, so foyle never needs git: it works
-  on `end`'s recovery path, when the worktree directory is already gone.
+- It passes the worktree, repo and branch, so foyle doesn't need git for
+  them: it works on `end`'s recovery path, when the worktree directory is
+  already gone.
 - `work end --dry-run` runs foyle with `--dry-run`, which changes nothing.
 - A failure makes the hook exit 1, which aborts `work end` and keeps the
   workspace, so no session is lost by accident. `work end --force` passes
   `--force` on, and foyle then warns and lets `end` go ahead.
-- When `end` can't find the branch, worktool runs the hook with `WORK_BRANCH`
-  empty. foyle can't tell the ticket then, so the hook fails, and only
-  `work end --force` gets past it. Archive by hand first, with `--ticket`, if
-  you want those sessions.
-- A rerun after a later hook failed is harmless: the archived files come back
-  `unchanged`.
+- When `end` can't find the branch, worktool leaves `WORK_BRANCH` out, and
+  the hook passes an empty `--branch`. foyle then asks git for the branch in
+  the worktree, which is gone, so it fails (`branch of <worktree>: git
+  symbolic-ref …`), the hook exits 1, and `end` stops. `work end --force`
+  gets past it: foyle prints that failure as a `warning:` and exits 0.
+  Archive by hand first, with `--ticket`, if you want those sessions.
+- The hook runs last among the `pre-end` hooks, so it's rerun when one of
+  `end`'s later teardown steps fails and you run `end` again. That's
+  harmless: the archived files come back `unchanged`.
 
 For a workspace on a jaunt beam, jaunt keeps a copy of the beam's omp
 sessions at `~/.local/state/jaunt/<repo>/<workspace>/omp-sessions.tar`. When

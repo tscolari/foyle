@@ -1,13 +1,9 @@
 #!/bin/sh
-# worktool's global pre-end hook (~/.config/work/hooks/pre-end): archive the
-# workspace's agent sessions before worktool deletes it.
-#
-# Everything foyle would ask git for comes from worktool's variables, so this
-# also works on end's recovery path, when the worktree directory is already
-# gone. When a beam's sessions were copied by jaunt, they come in as an import.
 set -eu
 repo=$(basename "$WORK_REPO")
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "$WORK_BRANCH"
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+# can't find the branch.
+set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
 tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
