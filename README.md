@@ -22,6 +22,37 @@ that call it: everything it needs arrives as flags.
 
 ## Install
 
+### Nix
+
+```
+nix run github:tscolari/foyle -- archive --dry-run   # try it
+nix profile install github:tscolari/foyle            # keep it
+```
+
+As a flake input, with the Home Manager module:
+
+```nix
+{
+  inputs.foyle.url = "github:tscolari/foyle";
+
+  # ... then in your Home Manager config:
+  imports = [ inputs.foyle.homeManagerModules.default ];
+
+  programs.foyle = {
+    enable = true;
+    dest = "~/archive/agent-transcripts";
+  };
+}
+```
+
+That installs the binary and writes `~/.config/foyle/config` for you. There
+is also `nixosModules.default` (`programs.foyle.enable`) for a system-wide
+install, and an `overlays.default` exposing `pkgs.foyle`. Shell completions
+are installed as real files, and `git` is added to foyle's `PATH` as a
+fallback when your own isn't there.
+
+### Go
+
 With Go 1.26 or later:
 
 ```sh
