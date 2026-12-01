@@ -20,6 +20,8 @@ zero_uuid="$(printf '%s-%s-%s-%s-%s' 00000000 0000 4000 8000 000000000001)"
 
 failures=0
 
+printf '\nsecretword\n\n' >"$tmp/denylist"
+
 # new_repo creates an empty repository and prints its path.
 new_repo() {
 	local dir
@@ -87,34 +89,27 @@ expect "email in commit message" fail "$r" "commit $(git -C "$r" rev-parse --sho
 r="$(new_repo)"
 git -C "$r" config user.email "$email"
 commit_file "$r" a.txt "fine"
-expect "non-noreply committer" fail "$r"
+expect "personal commit identity passes" pass "$r"
+
+r="$(new_repo)"
+git -C "$r" config user.name "Secretword Person"
+commit_file "$r" a.txt "fine"
+sha="$(git -C "$r" rev-parse --short=12 HEAD)"
+FOYLE_PRIVACY_DENYLIST="$tmp/denylist" expect "denylist applies to commit names" fail "$r" \
+	"commit $sha:1"$'\n'"commit $sha:2"
 
 r="$(new_repo)"
 commit_file "$r" a.txt "$(printf 'x\nthe secretword here\n')"
-printf '\nsecretword\n\n' >"$tmp/denylist"
 FOYLE_PRIVACY_DENYLIST="$tmp/denylist" expect "denylist entry" fail "$r" "a.txt:2"
 expect "denylist absent passes" pass "$r"
 
-short_head() { git -C "$1" rev-parse --short=12 HEAD; }
-
-r="$(new_repo)"
-printf 'fine\n' >"$r/a.txt"
-git -C "$r" add a.txt
-GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL="t${at}x" git -C "$r" commit -q -m "add a.txt"
-expect "author without TLD" fail "$r" "commit $(short_head "$r"): author identity not noreply"
-
-r="$(new_repo)"
-printf 'fine\n' >"$r/a.txt"
-git -C "$r" add a.txt
-GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL="t${at}x" git -C "$r" commit -q -m "add a.txt"
-expect "committer alone not noreply" fail "$r" "commit $(short_head "$r"): committer identity not noreply"
 
 r="$(new_repo)"
 commit_file "$r" a.txt "one"
 commit_file "$r" b.txt "two"
 git -C "$r" checkout -q -b side
 commit_file "$r" c.txt "three"
-expect "all-noreply repo with branches passes" pass "$r"
+expect "clean repo with branches passes" pass "$r"
 
 r="$(new_repo)"
 commit_file "$r" a.txt "$(printf 'x\nnote: the SecretWord: here\n')"
@@ -129,25 +124,6 @@ r="$(new_repo)"
 commit_file "$r" conf/a.yaml "$(printf 'one\nkey: value: mail: %s: end\n' "$email")"
 expect "hit on a line with extra colons" fail "$r" "conf/a.yaml:2"
 
-github_bot="noreply${at}github.com"
-
-r="$(new_repo)"
-printf 'fine\n' >"$r/a.txt"
-git -C "$r" add a.txt
-GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL="$github_bot" git -C "$r" commit -q -m "Merge pull request"
-expect "GitHub as committer passes" pass "$r"
-
-r="$(new_repo)"
-printf 'fine\n' >"$r/a.txt"
-git -C "$r" add a.txt
-GIT_AUTHOR_NAME=GitHub GIT_AUTHOR_EMAIL="$github_bot" git -C "$r" commit -q -m "add a.txt"
-expect "GitHub as author fails" fail "$r"
-
-r="$(new_repo)"
-printf 'fine\n' >"$r/a.txt"
-git -C "$r" add a.txt
-GIT_COMMITTER_NAME=GitHub GIT_COMMITTER_EMAIL="x$github_bot" git -C "$r" commit -q -m "add a.txt"
-expect "near-GitHub committer fails" fail "$r"
 
 if [[ $failures -gt 0 ]]; then
 	echo "$failures privacy-check test(s) failed"

@@ -1,0 +1,41 @@
+version: 2
+project_name: foyle
+
+before:
+  hooks:
+    - go mod download
+    - mkdir -p completions
+    - sh -c 'go run ./cmd/foyle completion bash > completions/foyle.bash'
+    - sh -c 'go run ./cmd/foyle completion zsh  > completions/_foyle'
+    - sh -c 'go run ./cmd/foyle completion fish > completions/foyle.fish'
+
+builds:
+  - id: foyle
+    main: ./cmd/foyle
+    binary: foyle
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - id: foyle
+    formats: [tar.gz]
+    name_template: "foyle_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: README.md
+      - src: completions/*
+        dst: completions
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^ci:'
