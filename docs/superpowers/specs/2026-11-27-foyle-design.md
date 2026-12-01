@@ -266,25 +266,30 @@ foyle: v0.1.0
 
 ### Wiring (outside the binary)
 
-The global `pre-end` hook from the worktool design, kept in my dotfiles:
+The global `pre-end` hook from the worktool design, kept in my dotfiles. The
+shipped example (`examples/worktool-pre-end`) covers sessions on this machine
+and names the destination itself:
 
 ```sh
 #!/bin/sh
 set -eu
-repo=$(basename "$WORK_REPO")
-# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+dest="$HOME/archive/agent-transcripts"
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when `end`
 # can't find the branch.
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
+set -- archive --dest "$dest" \
+	--worktree "$WORK_PATH" \
+	--repo "$(basename "$WORK_REPO")" \
+	--branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
-tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
-[ -f "$tar" ] && set -- "$@" --import "omp=$tar"
 exec foyle "$@"
 ```
 
-One change in jaunt goes with it: jaunt's `pre-end` should take a final copy
-of the beam's sessions when the beam is reachable. Today the copy can be up to
-2 minutes old. That change is tracked in jaunt, not here.
+With `dest` in `~/.config/foyle/config`, the `dest=` line and `--dest` go.
+For jaunt workspaces the README adds two lines that pass jaunt's copy of the
+beam's sessions as `--import omp=<tar>`. jaunt's `pre-end` should also take a
+final copy of the beam's sessions when the beam is reachable, since the copy
+can be up to 2 minutes old. That change is tracked in jaunt, not here.
 
 ### Tests
 

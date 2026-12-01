@@ -293,21 +293,31 @@ foyle is meant to run as worktool's global `pre-end` hook, so a workspace's
 conversations are archived before `work end` deletes it. worktool's README,
 section *Global hooks*, describes the hook directory, its variables and its
 contract. [`examples/worktool-pre-end`](examples/worktool-pre-end) is a
-ready-made hook:
+ready-made hook for sessions on this machine:
 
 ```sh
 #!/bin/sh
+# worktool global pre-end hook: archive the workspace's agent sessions before
+# `work end` deletes it. Install as ~/.config/work/hooks/pre-end (mode 0755).
 set -eu
-repo=$(basename "$WORK_REPO")
-# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+
+# Where the archives go. Delete this line (and --dest below) to use `dest`
+# from ~/.config/foyle/config instead. It must be an absolute path.
+dest="$HOME/archive/agent-transcripts"
+
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when `end`
 # can't find the branch.
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
+set -- archive --dest "$dest" \
+	--worktree "$WORK_PATH" \
+	--repo "$(basename "$WORK_REPO")" \
+	--branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
-tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
-[ -f "$tar" ] && set -- "$@" --import "omp=$tar"
 exec foyle "$@"
 ```
+
+Set `dest` to your archive folder before installing it, or delete that line
+and the `--dest` argument if `~/.config/foyle/config` already sets `dest`.
 
 Install it as `~/.config/work/hooks/pre-end` and make it executable:
 
@@ -339,11 +349,17 @@ How it behaves under worktool:
   `end`'s later teardown steps fails and you run `end` again. That's
   harmless: the archived files come back `unchanged`.
 
-For a workspace on a jaunt beam, jaunt keeps a copy of the beam's omp
-sessions at `~/.local/state/jaunt/<repo>/<workspace>/omp-sessions.tar`. When
-that tar exists, the hook passes it as `--import omp=<tar>`, so the remote
-sessions are archived next to the local ones. foyle itself knows nothing about
-jaunt: the tar is just an import.
+Sessions copied from elsewhere go in as imports. For a workspace on a jaunt
+beam, jaunt keeps a copy of the beam's omp sessions at
+`~/.local/state/jaunt/<repo>/<workspace>/omp-sessions.tar`. Add these two lines
+before `exec` and the beam's sessions are archived next to the local ones:
+
+```sh
+tar="$HOME/.local/state/jaunt/$(basename "$WORK_REPO")/$WORK_NAME/omp-sessions.tar"
+[ -f "$tar" ] && set -- "$@" --import "omp=$tar"
+```
+
+foyle itself knows nothing about jaunt: the tar is just an import.
 
 Run by hand, foyle needs no hook at all:
 

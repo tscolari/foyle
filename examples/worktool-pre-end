@@ -1,11 +1,18 @@
 #!/bin/sh
+# worktool global pre-end hook: archive the workspace's agent sessions before
+# `work end` deletes it. Install as ~/.config/work/hooks/pre-end (mode 0755).
 set -eu
-repo=$(basename "$WORK_REPO")
-# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when end
+
+# Where the archives go. Delete this line (and --dest below) to use `dest`
+# from ~/.config/foyle/config instead. It must be an absolute path.
+dest="$HOME/archive/agent-transcripts"
+
+# worktool leaves empty WORK_* variables out: WORK_BRANCH is unset when `end`
 # can't find the branch.
-set -- archive --worktree "$WORK_PATH" --repo "$repo" --branch "${WORK_BRANCH:-}"
+set -- archive --dest "$dest" \
+	--worktree "$WORK_PATH" \
+	--repo "$(basename "$WORK_REPO")" \
+	--branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
-tar="$HOME/.local/state/jaunt/$repo/$WORK_NAME/omp-sessions.tar"
-[ -f "$tar" ] && set -- "$@" --import "omp=$tar"
 exec foyle "$@"
