@@ -20,6 +20,10 @@ the conversation, and writes it to a directory you choose: a synced folder
 foyle reads [omp](#harnesses) sessions today. It knows nothing about the tools
 that call it: everything it needs arrives as flags.
 
+I wire foyle to my [worktool](https://github.com/tscolari/worktool)'s hooks,
+so that as soon as I'm done with a branch/worktree, the transcripts are archived
+automatically ([instructions](https://github.com/tscolari/foyle#wiring-it-to-worktool)). 
+
 ## Install
 
 ### Nix
