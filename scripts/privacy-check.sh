@@ -4,7 +4,9 @@
 # emails are not checked: commits carry the author's normal, signed identity.
 #
 # Always flagged:
-#   - email addresses other than GitHub noreply addresses
+#   - email addresses other than GitHub noreply addresses and GitHub's own
+#     bot addresses (support and noreply at github.com, which Dependabot and
+#     GitHub's web merges put in commits)
 #   - UUIDs, except those starting with 00000000- under a testdata/ directory
 #   - home directory paths under /Users/
 # Additionally, when the denylist file exists, each non-empty line of it is
@@ -42,6 +44,7 @@ filter() {
 		file = parts[1]
 		m = tolower(match_text)
 		if (m ~ /@users\.noreply\.github\.com$/) next
+		if (m == "support@github.com" || m == "noreply@github.com") next
 		if (m ~ /^00000000-/ && (file ~ /^testdata\// || file ~ /\/testdata\//)) next
 		print loc
 	}'
