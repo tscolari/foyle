@@ -3,6 +3,7 @@ package archive
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -178,11 +179,22 @@ func frontmatter(m Meta, t transcript.Transcript) (*yaml.Node, error) {
 		return own, nil
 	}
 
-	if m.User.Kind != yaml.MappingNode {
-		return nil, errors.New("frontmatter template must render to a mapping")
+	if err := checkUser(m); err != nil {
+		return nil, err
 	}
-	if mapValue(m.User, "foyle") != nil {
-		return nil, errors.New("frontmatter template must not set the foyle key")
+	seen := make(map[string]bool, len(m.User.Content)/2)
+	for i := 0; i+1 < len(m.User.Content); i += 2 {
+		k := m.User.Content[i]
+		if k.Kind != yaml.ScalarNode {
+			continue
+		}
+		if k.Value == "foyle" {
+			return nil, errors.New(`frontmatter template must not set the "foyle" key`)
+		}
+		if seen[k.Value] {
+			return nil, fmt.Errorf("frontmatter template has duplicate key %q", k.Value)
+		}
+		seen[k.Value] = true
 	}
 	own.Content = append(own.Content,
 		str("version"), str(m.Version),
@@ -192,6 +204,22 @@ func frontmatter(m Meta, t transcript.Transcript) (*yaml.Node, error) {
 	node.Content = append(node.Content, m.User.Content...)
 	node.Content = append(node.Content, str("foyle"), own)
 	return node, nil
+}
+
+// checkUser refuses a template frontmatter that is not a mapping or has no
+// template hash: without the hash, a later run without a template would
+// leave the file unchanged.
+func checkUser(m Meta) error {
+	if m.User == nil {
+		return nil
+	}
+	if m.User.Kind != yaml.MappingNode {
+		return errors.New("frontmatter template must render to a mapping")
+	}
+	if m.TemplateSHA == "" {
+		return errors.New("frontmatter template given without its template_sha256")
+	}
+	return nil
 }
 
 // str is a string scalar; the encoder quotes it when it would otherwise read

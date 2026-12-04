@@ -84,6 +84,9 @@ func Write(dest string, m Meta, t transcript.Transcript, dryRun bool) (string, R
 	if t.SourceSHA256 == "" {
 		return "", "", fmt.Errorf("session %s has no source_sha256", t.ID)
 	}
+	if err := checkUser(m); err != nil {
+		return "", "", err
+	}
 	path, err := Path(dest, m, t)
 	if err != nil {
 		return "", "", err

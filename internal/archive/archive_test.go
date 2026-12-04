@@ -591,8 +591,33 @@ func TestRenderWithTemplate(t *testing.T) {
 func TestRenderRefusesUserFoyleKey(t *testing.T) {
 	m := sampleMeta()
 	m.User = userNode(t, "foyle: mine\n")
+	m.TemplateSHA = "tmpl-a"
 	_, err := archive.Render(m, sampleTranscript())
-	require.Error(t, err)
+	require.ErrorContains(t, err, `"foyle"`)
+}
+
+func TestRenderRefusesDuplicateUserKey(t *testing.T) {
+	m := sampleMeta()
+	m.User = userNode(t, "a: 1\nb: 2\na: 3\n")
+	m.TemplateSHA = "tmpl-a"
+	_, err := archive.Render(m, sampleTranscript())
+	require.ErrorContains(t, err, `duplicate key "a"`)
+}
+
+func TestRenderRefusesTemplateWithoutSHA(t *testing.T) {
+	m := sampleMeta()
+	m.User = userNode(t, "project: core\n")
+	_, err := archive.Render(m, sampleTranscript())
+	require.ErrorContains(t, err, "template_sha256")
+
+	// Even when the file on disk would otherwise be left alone.
+	dest := t.TempDir()
+	_, _, err = archive.Write(dest, sampleMeta(), sampleTranscript(), false)
+	require.NoError(t, err)
+	for _, dryRun := range []bool{false, true} {
+		_, _, err = archive.Write(dest, m, sampleTranscript(), dryRun)
+		require.ErrorContains(t, err, "template_sha256")
+	}
 }
 
 func TestPathUsesDir(t *testing.T) {
