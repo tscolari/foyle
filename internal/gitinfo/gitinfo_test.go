@@ -93,3 +93,61 @@ func TestNotARepository(t *testing.T) {
 	_, err = gitinfo.Branch(dir)
 	require.Error(t, err)
 }
+
+func TestParseRemote(t *testing.T) {
+	scp := "git" + "@" + "example.com:acme/core"
+	withToken := "https://" + "user:token" + "@" + "example.com/acme/core.git"
+	sshPort := "ssh://" + "git" + "@" + "example.com:2222/a/b/core.git"
+	for _, tc := range []struct {
+		name, url string
+		want      gitinfo.Remote
+	}{
+		{name: "scp with .git", url: scp + ".git", want: gitinfo.Remote{URL: scp + ".git", Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "scp without .git", url: scp, want: gitinfo.Remote{URL: scp, Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "https", url: "https://example.com/acme/core", want: gitinfo.Remote{URL: "https://example.com/acme/core", Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "https trailing slash", url: "https://example.com/acme/core.git/", want: gitinfo.Remote{URL: "https://example.com/acme/core.git/", Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "ssh with port and nested owner", url: sshPort, want: gitinfo.Remote{URL: "ssh://example.com:2222/a/b/core.git", Host: "example.com", Owner: "a/b", Name: "core"}},
+		{name: "https with userinfo", url: withToken, want: gitinfo.Remote{URL: "https://example.com/acme/core.git", Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "local path", url: "/srv/git/app.git", want: gitinfo.Remote{URL: "/srv/git/app.git", Name: "app"}},
+		{name: "relative path", url: "../app", want: gitinfo.Remote{URL: "../app", Name: "app"}},
+		{name: "file url", url: "file:///srv/git/app.git", want: gitinfo.Remote{URL: "file:///srv/git/app.git", Name: "app"}},
+		{name: "garbage", url: "not a remote", want: gitinfo.Remote{URL: "not a remote"}},
+		{name: "no host", url: "https:///acme/core", want: gitinfo.Remote{URL: "https:///acme/core"}},
+		{name: "garbage with userinfo", url: "https://" + "user:token" + "@" + "example.com", want: gitinfo.Remote{URL: "https://example.com"}},
+		{name: "empty", url: "", want: gitinfo.Remote{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, gitinfo.ParseRemote(tc.url))
+		})
+	}
+}
+
+func TestRemoteURLMissingIsEmpty(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := linkedWorktree(t)
+
+	url, err := gitinfo.RemoteURL(filepath.Join(root, "app"), "origin")
+	require.NoError(t, err)
+	require.Empty(t, url)
+}
+
+func TestRemoteURL(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := linkedWorktree(t)
+	app := filepath.Join(root, "app")
+	git(t, app, "remote", "add", "origin", "https://example.com/acme/core.git")
+
+	url, err := gitinfo.RemoteURL(app, "origin")
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/acme/core.git", url)
+
+	url, err = gitinfo.RemoteURL(filepath.Join(root, "wt"), "origin")
+	require.NoError(t, err)
+	require.Equal(t, "https://example.com/acme/core.git", url)
+}
+
+func TestRemoteURLNotARepository(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	_, err := gitinfo.RemoteURL(t.TempDir(), "origin")
+	require.Error(t, err)
+}
