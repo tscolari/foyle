@@ -854,3 +854,24 @@ func TestArchiveNoGitWithoutRemote(t *testing.T) {
 	require.Equal(t, 0, r.code, r.stderr)
 	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
 }
+
+// Without HOME there is no config file: --dest is enough, and without it the
+// run says there's no destination. The worktree sits under TMPDIR because
+// omp's Find needs HOME to name a worktree's session directory anywhere
+// else.
+func TestArchiveNoHomeMeansNoConfig(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("TMPDIR", f.root)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Setenv("HOME", "")
+	t.Chdir(f.root)
+	args := []string{"--worktree", f.wt, "--repo", "app", "--branch", "me/1234/fix-cache"}
+
+	r := runArchive(t, args...)
+	require.Equal(t, 1, r.code)
+	require.Equal(t, "no destination: pass --dest or set dest in ~/.config/foyle/config\n", r.stderr)
+
+	r = runArchive(t, append(args, "--dest", f.dest)...)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
+}

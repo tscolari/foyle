@@ -149,7 +149,7 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 		return []error{err}
 	}
 	if meta.Dir, err = tmpls.RenderPath(data); err != nil {
-		return []error{fmt.Errorf("%s: %w", cfgPath, err)}
+		return []error{inConfig(cfgPath, err)}
 	}
 	meta.TemplateSHA = tmpls.FrontmatterSHA()
 
@@ -291,15 +291,16 @@ func (o *archiveOpts) resolve() (string, archive.Meta, error) {
 
 // config reads the configuration file, which every run does, and returns
 // its path and the settings with the defaults applied and --dest, made
-// absolute, in place of dest. A missing file gives the defaults.
+// absolute, in place of dest. A missing file gives the defaults, and so
+// does a missing HOME, which means there is no config file (and "" for its
+// path).
 func (o *archiveOpts) config() (string, config.Config, error) {
+	var cfg config.Config
 	path, err := config.DefaultPath()
-	if err != nil {
-		return "", config.Config{}, err
-	}
-	cfg, err := config.Load(path)
-	if err != nil {
-		return "", config.Config{}, err
+	if err == nil {
+		if cfg, err = config.Load(path); err != nil {
+			return "", config.Config{}, err
+		}
 	}
 	if o.dest != "" {
 		if cfg.Dest, err = filepath.Abs(o.dest); err != nil {
@@ -327,7 +328,7 @@ func (o *archiveOpts) templates(cfgPath string, cfg config.Config, worktree stri
 		err = pathOnly.Validate()
 	}
 	if err != nil {
-		return nil, data, fmt.Errorf("%s: %w", cfgPath, err)
+		return nil, data, inConfig(cfgPath, err)
 	}
 	t, err := tmpl.Load(cfg.Path, cfg.Frontmatter)
 	if err != nil {
@@ -351,6 +352,8 @@ func (o *archiveOpts) templates(cfgPath string, cfg config.Config, worktree stri
 func (o *archiveOpts) remote(worktree, name string) (gitinfo.Remote, error) {
 	dir := o.repoDir
 	if dir == "" {
+		// Any Toplevel error counts as "main repo not found": the worktree
+		// is gone, or git can't place it.
 		if _, err := gitinfo.Toplevel(worktree); err != nil {
 			return gitinfo.Remote{}, nil
 		}
@@ -361,6 +364,15 @@ func (o *archiveOpts) remote(worktree, name string) (gitinfo.Remote, error) {
 		return gitinfo.Remote{}, err
 	}
 	return gitinfo.ParseRemote(raw), nil
+}
+
+// inConfig prefixes an error in path with the config file's path, when
+// there is one.
+func inConfig(cfgPath string, err error) error {
+	if cfgPath == "" {
+		return err
+	}
+	return fmt.Errorf("%s: %w", cfgPath, err)
 }
 
 // ompHarness reads from FOYLE_OMP_HOME, or ~/.omp, made absolute so the
