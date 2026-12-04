@@ -284,3 +284,37 @@ func TestRenderFrontmatterDoesNotMutate(t *testing.T) {
 	require.Equal(t, "Fix the cache", first.Content[1].Value)
 	require.Equal(t, "other", second.Content[1].Value)
 }
+
+func TestFrontmatterDropsComments(t *testing.T) {
+	fm := `# ~/.config/foyle/frontmatter.yaml
+
+# head of Origin
+Origin: "[[{{.remote.name}} {{.ticket}}]]" # inline note
+X: "1234" # note
+Tags:
+  # inside the list
+  - llm-archive # item note
+  - "{{.harness}}"
+  # foot of the list
+Nested:
+  A: 1 # number note
+# foot of the file
+`
+	tp, err := tmpl.Load("{{.repo}}", writeFile(t, "frontmatter.yaml", fm))
+	require.NoError(t, err)
+	for range 2 {
+		node, err := tp.RenderFrontmatter(runData(), sampleTranscript())
+		require.NoError(t, err)
+		out, err := yaml.Marshal(node)
+		require.NoError(t, err)
+		require.NotContains(t, string(out), "#", string(out))
+		var back map[string]any
+		require.NoError(t, yaml.Unmarshal(out, &back))
+		require.Equal(t, map[string]any{
+			"Origin": "[[core 1234]]",
+			"X":      "1234",
+			"Tags":   []any{"llm-archive", "omp"},
+			"Nested": map[string]any{"A": 1},
+		}, back)
+	}
+}

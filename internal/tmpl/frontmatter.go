@@ -143,8 +143,8 @@ func join(name, key string) string {
 
 // RenderFrontmatter renders the frontmatter file for one transcript: a copy
 // of its mapping with every string scalar rendered and tagged !!str, so it
-// encodes quoted whenever it would otherwise read back as another type. It
-// returns nil without a frontmatter file.
+// encodes quoted whenever it would otherwise read back as another type, and
+// without the template's comments. It returns nil without a frontmatter file.
 func (t *Templates) RenderFrontmatter(r RunData, tr transcript.Transcript) (*yaml.Node, error) {
 	if t.fm == nil {
 		return nil, nil
@@ -154,6 +154,8 @@ func (t *Templates) RenderFrontmatter(r RunData, tr transcript.Transcript) (*yam
 
 func (f *frontmatter) render(n *yaml.Node, data map[string]any) (*yaml.Node, error) {
 	c := *n
+	// The template's own comments are notes for its author, not archive content.
+	c.HeadComment, c.LineComment, c.FootComment = "", "", ""
 	if tp := f.tmpls[n]; tp != nil {
 		var b strings.Builder
 		if err := tp.Execute(&b, data); err != nil {
