@@ -115,9 +115,32 @@ func TestParseRemote(t *testing.T) {
 		{name: "no host", url: "https:///acme/core", want: gitinfo.Remote{URL: "https:///acme/core"}},
 		{name: "garbage with userinfo", url: "https://" + "user:token" + "@" + "example.com", want: gitinfo.Remote{URL: "https://example.com"}},
 		{name: "empty", url: "", want: gitinfo.Remote{}},
+		{name: "query and fragment dropped", url: "https://example.com/acme/core.git?private_" + "token=tok#frag", want: gitinfo.Remote{URL: "https://example.com/acme/core.git", Host: "example.com", Owner: "acme", Name: "core"}},
+		{name: "transport prefix", url: "persistent-https::https://example.com/acme/core", want: gitinfo.Remote{URL: "persistent-https::https://example.com/acme/core", Host: "example.com", Owner: "acme", Name: "core"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, gitinfo.ParseRemote(tc.url))
+		})
+	}
+}
+
+func TestParseRemoteNeverLeaksCredentials(t *testing.T) {
+	creds := "u:" + "tok"
+	for _, url := range []string{
+		"https://" + "u:tok%zz" + "@" + "example.com/acme/core.git",
+		"https://" + creds + "@" + "example.com:abc/acme/core.git",
+		"https://" + "u:t ok" + "@" + "example.com/acme/core.git",
+		"persistent-https::https://" + creds + "@" + "example.com/acme/core",
+		creds + "@" + "example.com:acme/core.git",
+		"ssh://" + creds + "@" + "example.com:2222/acme/core.git",
+		"https://example.com/acme/core.git?private_" + "token=tok",
+	} {
+		t.Run(url, func(t *testing.T) {
+			r := gitinfo.ParseRemote(url)
+			for _, field := range []string{r.URL, r.Host, r.Owner, r.Name} {
+				require.NotContains(t, field, "tok")
+				require.NotContains(t, field, "t ok")
+			}
 		})
 	}
 }
@@ -127,6 +150,26 @@ func TestRemoteURLMissingIsEmpty(t *testing.T) {
 	root := linkedWorktree(t)
 
 	url, err := gitinfo.RemoteURL(filepath.Join(root, "app"), "origin")
+	require.NoError(t, err)
+	require.Empty(t, url)
+}
+
+func TestRemoteURLMissingIsEmptyInAnyLocale(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	t.Setenv("LANGUAGE", "de")
+	root := linkedWorktree(t)
+
+	url, err := gitinfo.RemoteURL(filepath.Join(root, "app"), "origin")
+	require.NoError(t, err)
+	require.Empty(t, url)
+}
+
+func TestRemoteURLNameIsNotAnOption(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := linkedWorktree(t)
+
+	url, err := gitinfo.RemoteURL(filepath.Join(root, "app"), "--all")
 	require.NoError(t, err)
 	require.Empty(t, url)
 }

@@ -59,34 +59,46 @@ type Remote struct {
 // RemoteURL returns the URL of remote name in repoDir, or "" when there is no
 // such remote.
 func RemoteURL(repoDir, name string) (string, error) {
-	out, stderr, err := run(repoDir, "remote", "get-url", name)
+	args := []string{"remote", "get-url", "--", name}
+	out, stderr, err := run(repoDir, args...)
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 2 && strings.Contains(stderr, "No such remote") {
+	if errors.As(err, &exit) && exit.ExitCode() == 2 {
+		// git remote get-url exits 2 only for "no such remote"; usage
+		// errors exit 129 and other failures 128.
 		return "", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("remote %s of %s: %w", name, repoDir, gitError([]string{"remote", "get-url", name}, stderr, err))
+		return "", fmt.Errorf("remote %s of %s: %w", name, repoDir, gitError(args, stderr, err))
 	}
 	return out, nil
 }
 
 // ParseRemote splits a remote URL: the scp form (git@host:owner/name.git),
 // URLs with a host (https://host/owner/name, ssh://git@host:22/owner/name),
-// and local repositories (file:// URLs and paths, which have no host or
-// owner). Userinfo is dropped from URLs so a token never reaches an archive.
+// git's <transport>::<address> form, and local repositories (file:// URLs and
+// paths, which have no host or owner). URL is always redact's result, so a
+// credential never reaches an archive.
 func ParseRemote(raw string) Remote {
+	if transport, address, ok := transportForm(raw); ok {
+		r := ParseRemote(address)
+		r.URL = transport + "::" + r.URL
+		return r
+	}
+	red := redact(raw)
 	if isLocalPath(raw) {
-		return Remote{URL: raw, Name: repoName(filepath.Base(raw))}
+		return Remote{URL: red, Name: repoName(filepath.Base(raw))}
 	}
-	if host, path, ok := scp(raw); ok {
-		return split(Remote{URL: raw, Host: host}, path)
+	if !strings.Contains(raw, "://") {
+		if host, path, ok := scp(raw); ok {
+			return split(Remote{URL: red, Host: host}, path)
+		}
+		return Remote{URL: red}
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme == "" {
-		return Remote{URL: raw}
+	u, err := url.Parse(red)
+	if err != nil {
+		return Remote{URL: red}
 	}
-	u.User = nil
-	r := Remote{URL: u.String()}
+	r := Remote{URL: red}
 	if u.Scheme == "file" {
 		if u.Host != "" || u.Path == "" {
 			return r
@@ -101,6 +113,71 @@ func ParseRemote(raw string) Remote {
 	return split(r, u.Path)
 }
 
+// redact removes what may carry a credential from a remote URL, by plain
+// string rules that don't depend on the URL being well formed: for
+// scheme://, the userinfo (up to the last @ before the next /), the query
+// and the fragment; for <transport>::<address>, the same inside the
+// address; for anything else, everything up to the last @ before the first
+// / when it isn't a valid scp-form user (an @ after the scp colon).
+func redact(raw string) string {
+	if transport, address, ok := transportForm(raw); ok {
+		return transport + "::" + redact(address)
+	}
+	if i := strings.Index(raw, "://"); i >= 0 {
+		rest := raw[i+3:]
+		authority := rest
+		if slash := strings.Index(rest, "/"); slash >= 0 {
+			authority = rest[:slash]
+		}
+		if at := strings.LastIndex(authority, "@"); at >= 0 {
+			rest = rest[at+1:]
+		}
+		if cut := strings.IndexAny(rest, "?#"); cut >= 0 {
+			rest = rest[:cut]
+		}
+		return raw[:i+3] + rest
+	}
+	if invalidSCPUser(raw) {
+		head := raw
+		if slash := strings.Index(raw, "/"); slash >= 0 {
+			head = raw[:slash]
+		}
+		return raw[strings.LastIndex(head, "@")+1:]
+	}
+	return raw
+}
+
+// transportForm splits git's <transport>::<address> syntax.
+func transportForm(raw string) (transport, address string, ok bool) {
+	i := strings.Index(raw, "::")
+	if i <= 0 {
+		return "", "", false
+	}
+	for j, c := range raw[:i] {
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		other := c >= '0' && c <= '9' || c == '+' || c == '-' || c == '.'
+		if !letter && (j == 0 || !other) {
+			return "", "", false
+		}
+	}
+	return raw[:i], raw[i+2:], true
+}
+
+// invalidSCPUser reports whether raw has an @ before its first / but not
+// before its first colon: user:secret@host:path, which isn't a valid scp
+// form and would put the secret in the host or path.
+func invalidSCPUser(raw string) bool {
+	head := raw
+	if slash := strings.Index(raw, "/"); slash >= 0 {
+		head = raw[:slash]
+	}
+	if !strings.Contains(head, "@") {
+		return false
+	}
+	colon := strings.Index(raw, ":")
+	return colon >= 0 && !strings.Contains(raw[:colon], "@")
+}
+
 // isLocalPath reports whether raw is a path rather than a URL or scp form.
 func isLocalPath(raw string) bool {
 	return strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../") || raw == "." || raw == ".."
@@ -110,7 +187,7 @@ func isLocalPath(raw string) bool {
 // when there is a colon before any slash.
 func scp(raw string) (host, path string, ok bool) {
 	colon := strings.Index(raw, ":")
-	if colon < 0 || strings.Contains(raw[:colon], "/") || strings.HasPrefix(raw[colon+1:], "//") {
+	if colon < 0 || strings.Contains(raw[:colon], "/") || invalidSCPUser(raw) {
 		return "", "", false
 	}
 	host = raw[:colon]
