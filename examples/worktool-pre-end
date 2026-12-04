@@ -12,6 +12,7 @@ dest="$HOME/archive/agent-transcripts"
 set -- archive --dest "$dest" \
 	--worktree "$WORK_PATH" \
 	--repo "$(basename "$WORK_REPO")" \
+	--repo-dir "$WORK_REPO" \
 	--branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force

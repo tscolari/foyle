@@ -71,23 +71,39 @@ make build
 
 `foyle --version` prints the version, `dev` unless it was set at build time
 with `-ldflags "-X main.version=<version>"`. The same value goes in each
-file's `foyle` field.
+file's `foyle` field (`foyle.version` with a
+[frontmatter template](#templates)).
 
 ## Configuration
 
 `~/.config/foyle/config` holds one `key=value` per line. Blank lines and lines
-starting with `#` are ignored. The file is optional, and foyle reads it only
-when `--dest` isn't given. Its one key is `dest`, the directory archives go
-under. A leading `~` is expanded to your home directory. `dest` must be an
-absolute path once `~` is expanded; a relative `--dest` is taken from the
-current directory.
+starting with `#` are ignored. The file is optional. foyle reads it on every
+run, also when `--dest` is given: `--dest` only takes the place of `dest`, so
+a hook that passes it still gets the templates. Without a `HOME`, there is no
+config file.
+
+| key | default | |
+|---|---|---|
+| `dest` | none | the directory archives go under |
+| `path` | `{{.repo}}/{{.ticket}}` | the folders under `dest`, a [template](#templates) |
+| `frontmatter` | none | a YAML [template](#templates) for the frontmatter |
+| `remote` | `origin` | the git remote whose URL feeds `.remote` |
+
+A leading `~` in `dest` or `frontmatter` is expanded to your home directory.
+`dest` must be an absolute path once `~` is expanded; a relative `--dest` is
+taken from the current directory. A relative `frontmatter` is taken from the
+directory of `~/.config/foyle/config`, without resolving symlinks, so a
+config linked in from elsewhere (the Nix store, say) still finds
+`~/.config/foyle/frontmatter.yaml`. An empty `path` or `remote` gives the
+default.
 
 ```
 # where foyle archive writes
 dest=~/archive
 ```
 
-An unknown key or a line without `=` is an error.
+An unknown key or a line without `=` is an error, and like any other failure
+[`--force`](#output-reruns-and-failures) turns it into a warning.
 
 The environment variable `FOYLE_OMP_HOME` points foyle at another omp home
 than `~/.omp`.
@@ -95,8 +111,9 @@ than `~/.omp`.
 ## `foyle archive`
 
 ```
-foyle archive [--worktree <dir>] [--repo <name>] [--branch <name>] [--ticket <id>]
-              [--dest <dir>] [--import <harness>=<dir|tar>]... [--dry-run] [--force]
+foyle archive [--worktree <dir>] [--repo-dir <dir>] [--repo <name>] [--branch <name>]
+              [--ticket <id>] [--dest <dir>] [--import <harness>=<dir|tar>]...
+              [--dry-run] [--force]
 ```
 
 Run inside a worktree with no flags, foyle asks git for what it needs:
@@ -104,7 +121,8 @@ Run inside a worktree with no flags, foyle asks git for what it needs:
 | flag | default |
 |---|---|
 | `--worktree` | the top level of the current directory's worktree (`git rev-parse --show-toplevel`) |
-| `--repo` | the main repository's directory name: the parent of `git rev-parse --path-format=absolute --git-common-dir` |
+| `--repo-dir` | the worktree's own repository: the main repository, for `--repo`'s default and the remote |
+| `--repo` | the main repository's directory name: the parent of `git rev-parse --path-format=absolute --git-common-dir`, run in `--repo-dir` when given |
 | `--branch` | the worktree's current branch; a detached HEAD is an error |
 | `--ticket` | the branch's second `/` segment when it has three or more (`me/1234/fix-cache` gives `1234`) |
 | `--dest` | `dest` in the configuration file |
@@ -113,7 +131,8 @@ Run inside a worktree with no flags, foyle asks git for what it needs:
 | `--force` | off: report failures as warnings and exit 0 |
 
 foyle only asks git for what the flags leave out. With `--worktree`, `--repo`
-and a non-empty `--branch` it never runs git, so it works after the worktree
+and a non-empty `--branch` it never runs git, unless a
+[template](#templates) uses `.remote`, so it works after the worktree
 directory is gone. With `--ticket` given, the branch is only recorded: when
 `--branch` is missing or empty foyle still asks git for it, and when git
 can't tell it (a detached HEAD, a removed worktree) the `branch` field is left
@@ -182,6 +201,9 @@ id, a duplicate id, a cycle) fails the session rather than being dropped.
 <dest>/<repo>/<ticket>/<started>-<harness>-<session id>.md
 ```
 
+That's the default `path`; [templates](#templates) change the folders, never
+the file name.
+
 `<started>` is the session's first kept turn, in UTC, as
 `2026-11-26T14-44-56Z`. Every workspace of a ticket shares the folder, and the
 frontmatter says which workspace a file came from:
@@ -234,6 +256,172 @@ The TTL is in seconds, not milliseconds.
 - Turn text is written as it was, with two exceptions: a line outside a code
   block that would read as a turn heading (`### You · …`) gets its `#`
   escaped as `\#`, and a code block left open at the end of a turn is closed.
+
+## Templates
+
+Two config keys take [Go templates](https://pkg.go.dev/text/template):
+`path`, the folders under `dest`, and `frontmatter`, a YAML file whose string
+values are rendered for each file. Both are optional, and without them the
+output is exactly as above. A vault that names issue notes after the repo the
+issue lives in, and links to the day, can use:
+
+```
+dest=~/archive/agent-transcripts
+path={{.remote.name | default .repo}}/{{.ticket}}
+frontmatter=frontmatter.yaml
+```
+
+```yaml
+# ~/.config/foyle/frontmatter.yaml
+Origin: "[[{{.remote.name | default .repo}} {{.ticket}}]]"
+Created At: "[[{{.archived | date \"2006-01-02\"}}]]"
+Tags:
+  - llm-archive
+```
+
+A checkout in `app/` whose `origin` is `https://github.com/acme/core.git` then
+writes `<dest>/core/1234/2026-11-26T14-44-56Z-omp-<session id>.md`:
+
+```markdown
+---
+Origin: "[[core 1234]]"
+Created At: "[[2026-11-27]]"
+Tags:
+  - llm-archive
+foyle:
+  harness: omp
+  session: <session id>
+  title: Fix the cache eviction
+  repo: app
+  ticket: "1234"
+  workspace: 1234-fix-cache
+  branch: me/1234/fix-cache
+  cwd: /home/me/work/1234-fix-cache
+  source: local
+  started: 2026-11-26T14:44:56Z
+  ended: 2026-11-26T16:10:03Z
+  models: [claude-opus-5-5]
+  source_sha256: 3f2a…
+  archived: 2026-11-27T15:02:11Z
+  version: dev
+  template_sha256: 9c41…
+---
+```
+
+With a frontmatter template, your keys come first and foyle's own go under
+one `foyle:` key, in the same order, with `version` in place of the flat
+`foyle` field and `template_sha256` (the sha256 of the template file's bytes)
+last. Without one, the frontmatter is the flat one above.
+
+### Variables
+
+Every template gets the same data, with `missingkey=error`, so a typo such
+as `.tickt` is an error instead of an empty string. A missing value is an
+empty string or a zero time.
+
+| variable | value |
+|---|---|
+| `.repo` | `--repo`, or the main repository's directory name (`app`) |
+| `.ticket` | the ticket (`1234`) |
+| `.branch` | the branch (`me/1234/fix-cache`) |
+| `.workspace` | the worktree's directory name (`1234-fix-cache`) |
+| `.remote.url` | the remote's URL, without credentials, query or fragment |
+| `.remote.host` | `github.com` |
+| `.remote.owner` | `acme`: everything between the host and the last segment, so a nested group like `acme/team` is kept |
+| `.remote.name` | `core`: the last segment, `.git` stripped |
+| `.harness`, `.session`, `.title`, `.cwd`, `.source` | as in the flat frontmatter |
+| `.models` | the list of models |
+| `.started`, `.ended`, `.archived` | times, in UTC |
+
+`.remote` is read from the `remote` config key's remote in the main
+repository: `--repo-dir`, or the worktree's repository. The scp form
+(`git@host:owner/name.git`) and URLs (`https://host/owner/name`,
+`ssh://git@host:22/owner/name`) are split into host, owner and name. A
+repository without that remote gives an empty `.remote`; a URL foyle can't
+split keeps only `.remote.url`. Without `--repo-dir`, a worktree git can't
+find (it's gone, on worktool's recovery path) gives an empty `.remote` too,
+which `default` covers. git is asked for the remote only when a template uses
+`.remote`.
+
+`path` is rendered once per run, before any session is read, so it sees only
+`.repo`, `.ticket`, `.branch`, `.workspace` and `.remote`. `.archived` isn't
+there either: a year in `path` would start new folders on New Year's Day and
+write the whole archive again. The result is split on `/`, so `.branch` and
+a nested `.remote.owner` give several folders (`--repo` and `--ticket` are
+refused when they hold a `/`). A folder that is empty, only whitespace, `.`
+or `..`, or that holds `\`, NUL or another control character is refused, so
+nothing is written outside `dest`.
+
+### Helpers
+
+`text/template`'s built-ins (`if`, `range`, `index`, `printf`, …), plus:
+
+| helper | |
+|---|---|
+| `date <layout> <time>` | a time in a [Go layout](https://pkg.go.dev/time#pkg-constants); empty for a zero time |
+| `default <fallback> <value>` | the value, or the fallback when the value is empty |
+| `lower <s>`, `upper <s>`, `trim <s>` | lower case, upper case, surrounding whitespace removed |
+| `replace <old> <new> <s>` | every `old` in `s` replaced with `new` |
+
+With pipes, the last argument comes from the left:
+`{{.archived | date "2006-01-02"}}`, `{{.remote.name | default .repo}}`,
+`{{.workspace | replace "-" "_"}}`. `.models` is a list:
+`{{range $i, $m := .models}}{{if $i}}, {{end}}{{$m}}{{end}}` joins it.
+
+### The frontmatter file
+
+The file is one YAML mapping, in any shape below the top level. foyle walks
+it and renders every string value as a template, list items and nested
+values included. The result is always a string: `"1234"` or `"true"` doesn't
+turn into a number or a boolean. Keys, numbers, booleans and nulls are left
+as they are. A value that renders with a newline or a tab is written
+double-quoted, with `\n` and `\t` escapes, so no value can break the YAML.
+
+A value holding `{{` has to be quoted in YAML, and inside a double-quoted
+value a template's own quotes must be escaped:
+`"[[{{.archived | date \"2006-01-02\"}}]]"`. A single-quoted value takes them
+as they are: `'[[{{.archived | date "2006-01-02"}}]]'`.
+
+These are refused with the file and line: a duplicate key, anchors (`&`),
+aliases (`*`) and merge keys (`<<`), and a top-level `foyle` key, which is
+foyle's own. So are a file that holds more than one document or isn't a
+mapping at the top, and a template that doesn't parse. An empty file is
+refused too, and a YAML syntax error carries the YAML parser's own `line N`.
+
+### Validation
+
+Before reading any session, foyle parses `path` and the frontmatter file and
+renders both against sample data, every string `sample` and every time
+non-zero, then renders `path` against the run's own data. A parse error, an
+unknown variable or helper, a per-session variable or `.archived` in `path`,
+or a refused folder fails the run, named by the file (the config file for
+`path`):
+
+```
+/home/me/.config/foyle/config: path: template: path:1:12: executing "path" at <.tickt>: map has no entry for key "tickt"
+/home/me/.config/foyle/frontmatter.yaml:2: duplicate key "Tags" (first at line 1)
+```
+
+A mistake shows up on the first run after the edit, `--dry-run` included.
+Like any other failure, `--force` turns it into a warning, and then nothing
+is written; Ctrl-C stays fatal.
+
+### Reruns and templates
+
+The rerun check compares `source_sha256` (top-level, or under `foyle:`) and
+`template_sha256`, a missing one counting as empty, so editing the
+frontmatter template refreshes the archive on the next run:
+
+| file has | config has | result |
+|---|---|---|
+| no template (a flat file) | no template | `unchanged` when `source_sha256` matches |
+| no template | a template | `updated`: the template is added |
+| template A | template A | `unchanged` when `source_sha256` matches |
+| template A | template B | `updated` |
+| template A | no template | `updated`: back to the flat frontmatter |
+
+Changing `path` writes to the new folders, so those files come out as
+`wrote`. The old ones stay where they were.
 
 ## Output, reruns and failures
 
@@ -314,6 +502,7 @@ dest="$HOME/archive/agent-transcripts"
 set -- archive --dest "$dest" \
 	--worktree "$WORK_PATH" \
 	--repo "$(basename "$WORK_REPO")" \
+	--repo-dir "$WORK_REPO" \
 	--branch "${WORK_BRANCH:-}"
 [ "${WORK_DRY_RUN:-}" = 1 ] && set -- "$@" --dry-run
 [ "${WORK_FORCE:-}" = 1 ] && set -- "$@" --force
@@ -338,7 +527,8 @@ How it behaves under worktool:
   and a reply that finishes after the hook isn't archived.
 - It passes the worktree, repo and branch, so foyle doesn't need git for
   them: it works on `end`'s recovery path, when the worktree directory is
-  already gone.
+  already gone. It passes the main repository as `--repo-dir` too, so a
+  template's `.remote` is still found there.
 - `work end --dry-run` runs foyle with `--dry-run`, which changes nothing.
 - A failure makes the hook exit 1, which aborts `work end` and keeps the
   workspace, so no session is lost by accident. `work end --force` passes
