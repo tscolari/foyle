@@ -161,7 +161,13 @@ func (f *frontmatter) render(n *yaml.Node, data map[string]any) (*yaml.Node, err
 		}
 		c.Tag = "!!str"
 		c.Value = b.String()
-		c.Style &^= yaml.TaggedStyle
+		// yaml.v3 can't encode every value in block styles (a leading tab is
+		// invalid, folding alters tabs), and plain or single-quoted can't
+		// hold a newline or tab safely: double quotes escape both.
+		c.Style &^= yaml.TaggedStyle | yaml.LiteralStyle | yaml.FoldedStyle
+		if strings.ContainsAny(c.Value, "\n\t") {
+			c.Style = yaml.DoubleQuotedStyle
+		}
 		return &c, nil
 	}
 	if len(n.Content) > 0 {

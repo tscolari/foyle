@@ -129,64 +129,73 @@ func (t *Templates) UsesRemote() bool {
 
 func usesRemote(tp *template.Template) bool {
 	for _, a := range tp.Templates() {
-		if a.Tree != nil && nodeUsesRemote(a.Root) {
+		if a.Tree != nil && nodeUsesRemote(a.Root, true) {
 			return true
 		}
 	}
 	return false
 }
 
-func nodeUsesRemote(n parse.Node) bool {
+// nodeUsesRemote reports whether n may read .remote. rootDot is whether dot
+// is still the whole data map there. It errs on the side of true: handing
+// the whole map (dot or $) to anything counts, since a false positive only
+// costs one git call.
+func nodeUsesRemote(n parse.Node, rootDot bool) bool {
 	switch n := n.(type) {
 	case *parse.ListNode:
 		if n == nil {
 			return false
 		}
 		for _, c := range n.Nodes {
-			if nodeUsesRemote(c) {
+			if nodeUsesRemote(c, rootDot) {
 				return true
 			}
 		}
 	case *parse.ActionNode:
-		return nodeUsesRemote(n.Pipe)
+		return nodeUsesRemote(n.Pipe, rootDot)
 	case *parse.PipeNode:
 		if n == nil {
 			return false
 		}
 		for _, c := range n.Cmds {
-			if nodeUsesRemote(c) {
+			if nodeUsesRemote(c, rootDot) {
 				return true
 			}
 		}
 	case *parse.CommandNode:
 		for _, a := range n.Args {
-			if nodeUsesRemote(a) {
+			if nodeUsesRemote(a, rootDot) {
 				return true
 			}
 		}
+	case *parse.DotNode:
+		// {{.}}, {{$x := .}}, {{range .}}, {{index . (…)}}.
+		return rootDot
 	case *parse.FieldNode:
 		return len(n.Ident) > 0 && n.Ident[0] == "remote"
 	case *parse.VariableNode:
-		return len(n.Ident) > 1 && n.Ident[0] == "$" && n.Ident[1] == "remote"
+		// $ is always the whole map.
+		return n.Ident[0] == "$" && (len(n.Ident) == 1 || n.Ident[1] == "remote")
 	case *parse.ChainNode:
-		return nodeUsesRemote(n.Node)
-	case *parse.StringNode:
-		// {{index . "remote"}}: err on the side of asking git.
-		return n.Text == "remote"
+		return nodeUsesRemote(n.Node, rootDot)
 	case *parse.IfNode:
-		return branchUsesRemote(&n.BranchNode)
+		return nodeUsesRemote(n.Pipe, rootDot) || nodeUsesRemote(n.List, rootDot) ||
+			nodeUsesRemote(n.ElseList, rootDot)
 	case *parse.RangeNode:
-		return branchUsesRemote(&n.BranchNode)
+		return branchUsesRemote(&n.BranchNode, rootDot)
 	case *parse.WithNode:
-		return branchUsesRemote(&n.BranchNode)
+		return branchUsesRemote(&n.BranchNode, rootDot)
 	case *parse.TemplateNode:
-		return nodeUsesRemote(n.Pipe)
+		return nodeUsesRemote(n.Pipe, rootDot)
 	}
 	return false
 }
 
-func branchUsesRemote(b *parse.BranchNode) bool {
-	return nodeUsesRemote(b.Pipe) || nodeUsesRemote(b.List) || nodeUsesRemote(b.ElseList)
+// branchUsesRemote checks a range or with: dot inside its body is the pipe's
+// value, not the whole map (a pipe of plain dot already counted).
+func branchUsesRemote(b *parse.BranchNode, rootDot bool) bool {
+	return nodeUsesRemote(b.Pipe, rootDot) || nodeUsesRemote(b.List, false) ||
+		nodeUsesRemote(b.ElseList, rootDot)
 }
 
 // sample is the data Validate renders against: every string non-empty, every
@@ -227,11 +236,25 @@ func (t *Templates) RenderPath(r RunData) ([]string, error) {
 	s := b.String()
 	segs := strings.Split(s, "/")
 	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "\\\x00") {
+		if !safeSegment(seg) {
 			return nil, fmt.Errorf("path %q: unsafe folder %q", s, seg)
 		}
 	}
 	return segs, nil
+}
+
+// safeSegment refuses a folder name that is empty, only whitespace, . or ..,
+// or that holds a backslash or a control character.
+func safeSegment(seg string) bool {
+	if strings.TrimSpace(seg) == "" || seg == "." || seg == ".." {
+		return false
+	}
+	for _, r := range seg {
+		if r == '\\' || r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // FrontmatterSHA is the sha256 of the frontmatter file's bytes, "" without one.

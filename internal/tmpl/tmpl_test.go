@@ -100,6 +100,12 @@ func TestRenderPathRefusesUnsafe(t *testing.T) {
 		"empty":     "",
 		"backslash": `a\b`,
 		"nul":       "a\x00b",
+		"space":     " ",
+		"spaces":    "  \t ",
+		"newline":   "a\nb",
+		"tab":       "a\tb",
+		"control":   "a\x01b",
+		"del":       "a\x7fb",
 	} {
 		t.Run(name, func(t *testing.T) {
 			tp, err := tmpl.Load("{{.repo}}/{{.ticket}}", "")
@@ -150,6 +156,14 @@ func TestUsesRemote(t *testing.T) {
 		{"frontmatter", "{{.repo}}", remote, true},
 		{"frontmatter with", "{{.repo}}", withRemote, true},
 		{"frontmatter dollar", "{{.repo}}", dollar, true},
+		{"dot", "{{.repo}}/{{.}}", "", true},
+		{"dot bound to variable", "{{$x := .}}{{$x.remote.name}}", "", true},
+		{"with dot variable", "{{with $x := .}}{{$x.remote.name}}{{end}}", "", true},
+		{"range over dot", "{{range $k, $v := .}}{{$v}}{{end}}", "", true},
+		{"computed index", `{{index . (print "re" "mote")}}`, "", true},
+		{"root variable", `{{index $ "remote"}}`, "", true},
+		{"dot inside range is an element", "{{range .models}}{{.}}{{end}}", "", false},
+		{"dot inside with is the value", "{{with .repo}}{{.}}{{end}}", "", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			tp, err := tmpl.Load(c.path, c.fm)

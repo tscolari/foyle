@@ -97,6 +97,14 @@ List: ["{{.ticket}}"]
 
 func TestFrontmatterHostileTitle(t *testing.T) {
 	tr := sampleTranscript()
+	// Each source style, and what it appends to the rendered title.
+	styles := []struct{ name, src, suffix string }{
+		{"double", "Title: \"{{.title}}\"\n", ""},
+		{"literal", "Title: |\n  {{.title}}\n", "\n"},
+		{"literal strip", "Title: |-\n  {{.title}}\n", ""},
+		{"folded", "Title: >\n  {{.title}}\n", "\n"},
+		{"folded strip", "Title: >-\n  {{.title}}\n", ""},
+	}
 	for _, title := range []string{
 		"Fix \"cache\": now\nsecond line",
 		"trailing newline\n",
@@ -106,12 +114,17 @@ func TestFrontmatterHostileTitle(t *testing.T) {
 		"key: value",
 		"{flow: map}",
 		"*alias",
+		"\tleading tab",
+		"x\n\ty",
+		"multi\n\tline\twith\ttabs\n",
 	} {
-		t.Run(title, func(t *testing.T) {
-			tr.Title = title
-			out, back := render(t, "Title: \"{{.title}}\"\n", runData(), tr)
-			require.Equal(t, map[string]any{"Title": title}, back, out)
-		})
+		for _, s := range styles {
+			t.Run(s.name+"/"+title, func(t *testing.T) {
+				tr.Title = title
+				out, back := render(t, s.src, runData(), tr)
+				require.Equal(t, map[string]any{"Title": title + s.suffix}, back, out)
+			})
+		}
 	}
 }
 
