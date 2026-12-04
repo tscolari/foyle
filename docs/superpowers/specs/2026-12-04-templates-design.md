@@ -69,8 +69,9 @@ remote=origin
   rendered once per run. The result is split on `/`; every segment must be
   non-empty and must not be `.` or `..` or contain `\` or NUL, so nothing is
   written outside `dest`. `--repo` and `--ticket` are still checked on their
-  own as today (no `/`, `\`, NUL, `.` or `..`), so only `.remote.owner` can
-  put several folders into one variable *(my call)*. The file name stays
+  own as today (no `/`, `\`, NUL, `.` or `..`). Variables that can hold `/`,
+  `.remote.owner` and `.branch` (`me/1234/fix-cache`), expand into several
+  folders, and each one is still checked *(my call)*. The file name stays
   `<started>-<harness>-<id>.md`.
 - `frontmatter` *(default: none)*: a YAML file. A relative path is relative to
   the directory of the config path as given, without resolving symlinks, so
