@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -641,4 +643,214 @@ func TestArchiveInterruptedExitCode(t *testing.T) {
 	require.Equal(t, 130, r.code)
 	require.Equal(t, "interrupted: interrupt\n", r.stderr)
 	require.NoDirExists(t, f.dest)
+}
+
+// vaultPath is the spec's example layout: the remote's name, or the repo's.
+const vaultPath = "{{.remote.name | default .repo}}/{{.ticket}}"
+
+// writeConfig writes ~/.config/foyle/config and, when frontmatter isn't "",
+// frontmatter.yaml next to it, and returns the config's path.
+func (f *fixture) writeConfig(t *testing.T, config, frontmatter string) string {
+	t.Helper()
+	p := filepath.Join(f.home, ".config", "foyle", "config")
+	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+	require.NoError(t, os.WriteFile(p, []byte(config), 0o644))
+	if frontmatter != "" {
+		require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(p), "frontmatter.yaml"), []byte(frontmatter), 0o644))
+	}
+	return p
+}
+
+// addOrigin gives the main repo an scp-form origin for acme/core, built from
+// parts so the privacy check's email pattern doesn't match the source.
+func (f *fixture) addOrigin(t *testing.T, name string) {
+	t.Helper()
+	f.git(t, f.app, "remote", "add", name, "git"+"@"+"example.com:acme/core.git")
+}
+
+// startedFile is the file name a session started 10s after base gets.
+func startedFile(id string) string { return "2026-01-02T03-04-15Z-omp-" + id + ".md" }
+
+func TestArchiveTemplatedPathAndFrontmatter(t *testing.T) {
+	f := newFixture(t)
+	f.addOrigin(t, "origin")
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	fm := "Origin: \"[[{{.remote.name | default .repo}} {{.ticket}}]]\"\n" +
+		"Created At: \"[[{{.archived | date \\\"2006-01-02\\\"}}]]\"\n" +
+		"Tags:\n  - llm-archive\n"
+	f.writeConfig(t, "dest="+f.dest+"\npath="+vaultPath+"\nfrontmatter=frontmatter.yaml\n", fm)
+	t.Chdir(f.wt)
+
+	r := runArchive(t)
+	require.Equal(t, 0, r.code, r.stderr)
+	want := filepath.Join(f.dest, "core", "1234", startedFile("sess-0001"))
+	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	got := readFile(t, want)
+	require.True(t, strings.HasPrefix(got, "---\nOrigin: \"[[core 1234]]\"\nCreated At: \"[["), got)
+	require.Contains(t, got, "\nTags:\n  - llm-archive\nfoyle:\n")
+	require.Contains(t, got, "\n  repo: app\n")
+	require.Contains(t, got, "\n  version: "+version+"\n")
+	sum := sha256.Sum256([]byte(fm))
+	require.Contains(t, got, "\n  template_sha256: "+hex.EncodeToString(sum[:])+"\n---\n")
+
+	r = runArchive(t)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "unchanged "+want+"\n0 written, 0 updated, 1 unchanged, 0 skipped, 0 failed\n", r.stdout)
+}
+
+// --dest overrides only dest: the config's path still applies.
+func TestArchiveConfigReadWithDest(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.writeConfig(t, "dest="+filepath.Join(f.root, "elsewhere")+"\npath={{.ticket}}/{{.repo}}\n", "")
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.FileExists(t, filepath.Join(f.dest, "1234", "app", startedFile("sess-0001")))
+	require.NoDirExists(t, filepath.Join(f.root, "elsewhere"))
+}
+
+// Empty path= and remote= mean unset: the defaults apply.
+func TestArchiveEmptyConfigValuesAreDefaults(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.writeConfig(t, "path=\nremote=\n", "")
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest)
+	require.Equal(t, 0, r.code, r.stderr)
+	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
+}
+
+// With --dest, an absent config is fine and a broken one is a failure,
+// downgraded to a warning by --force; either way nothing is written.
+func TestArchiveBrokenConfigWithDest(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--dry-run")
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Empty(t, r.stderr)
+
+	cfg := f.writeConfig(t, "bogus=1\n", "")
+	r = runArchive(t, "--dest", f.dest)
+	require.Equal(t, 1, r.code)
+	require.Equal(t, cfg+" line 1: unknown key \"bogus\"\n", r.stderr)
+	require.Empty(t, r.stdout)
+	require.NoDirExists(t, f.dest)
+
+	r = runArchive(t, "--dest", f.dest, "--force")
+	require.Equal(t, 0, r.code)
+	require.Equal(t, "warning: "+cfg+" line 1: unknown key \"bogus\"\n", r.stderr)
+	require.Empty(t, r.stdout)
+	require.NoDirExists(t, f.dest)
+}
+
+// A template error fails the run before any session is found or read: the
+// corrupt session's own error never shows, and nothing is written.
+func TestArchiveTemplateErrorBeforeSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, frontmatter string
+		want                      func(cfg string) string
+	}{
+		{
+			name:   "path",
+			config: "path={{.tickt}}\n",
+			want:   func(cfg string) string { return cfg + ": path: " },
+		},
+		{
+			name:   "path segment",
+			config: "path={{.remote.name}}/{{.ticket}}\n",
+			want:   func(cfg string) string { return cfg + ": path \"/1234\": unsafe folder \"\"" },
+		},
+		{
+			name:        "frontmatter",
+			config:      "frontmatter=frontmatter.yaml\n",
+			frontmatter: "Origin: \"{{.tickt}}\"\n",
+			want:        func(cfg string) string { return filepath.Join(filepath.Dir(cfg), "frontmatter.yaml") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+			f.local(t, f.wt, "s2.jsonl", corruptHeader)
+			cfg := f.writeConfig(t, tc.config, tc.frontmatter)
+			t.Chdir(f.wt)
+
+			r := runArchive(t, "--dest", f.dest)
+			require.Equal(t, 1, r.code)
+			require.True(t, strings.HasPrefix(r.stderr, tc.want(cfg)), r.stderr)
+			require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
+			require.NotContains(t, r.stderr, "s2.jsonl")
+			require.Empty(t, r.stdout)
+			require.NoDirExists(t, f.dest)
+
+			r = runArchive(t, "--dest", f.dest, "--force")
+			require.Equal(t, 0, r.code)
+			require.True(t, strings.HasPrefix(r.stderr, "warning: "+tc.want(cfg)), r.stderr)
+			require.Equal(t, 1, strings.Count(r.stderr, "\n"), r.stderr)
+			require.Empty(t, r.stdout)
+			require.NoDirExists(t, f.dest)
+		})
+	}
+}
+
+// The worktree is gone and no --repo-dir says where the main repo is:
+// .remote is empty and default falls back to .repo.
+func TestArchiveNoRemoteFallsBack(t *testing.T) {
+	f := newFixture(t)
+	f.addOrigin(t, "origin")
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.writeConfig(t, "path="+vaultPath+"\n", "")
+	require.NoError(t, os.RemoveAll(f.wt))
+	t.Chdir(f.root)
+
+	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--repo", "app", "--ticket", "1234")
+	require.Equal(t, 0, r.code, r.stderr)
+	require.Equal(t, "wrote "+f.archiveFile("1234", "sess-0001")+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+}
+
+// On the recovery path --repo-dir finds the main repo: its directory name
+// is .repo, and the configured remote is used.
+func TestArchiveRepoDirOnRecoveryPath(t *testing.T) {
+	f := newFixture(t)
+	f.addOrigin(t, "upstream")
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.writeConfig(t, "path="+vaultPath+"\nremote=upstream\n", "")
+	require.NoError(t, os.RemoveAll(f.wt))
+	t.Chdir(f.root)
+
+	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--repo-dir", "app", "--ticket", "1234")
+	require.Equal(t, 0, r.code, r.stderr)
+	want := filepath.Join(f.dest, "core", "1234", startedFile("sess-0001"))
+	require.Equal(t, "wrote "+want+"\n1 written, 0 updated, 0 unchanged, 0 skipped, 0 failed\n", r.stdout)
+	require.Contains(t, readFile(t, want), "\nrepo: app\n")
+}
+
+// A --repo-dir whose remote can't be read is a failure, not an empty remote.
+func TestArchiveRepoDirNotARepo(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	f.writeConfig(t, "path="+vaultPath+"\n", "")
+	t.Chdir(f.wt)
+
+	r := runArchive(t, "--dest", f.dest, "--repo", "app", "--repo-dir", f.home)
+	require.Equal(t, 1, r.code)
+	require.Contains(t, r.stderr, "remote origin of "+f.home)
+	require.NoDirExists(t, f.dest)
+}
+
+// With the flags giving everything and no template reading .remote, no git
+// runs: none is on PATH.
+func TestArchiveNoGitWithoutRemote(t *testing.T) {
+	f := newFixture(t)
+	f.local(t, f.wt, "s1.jsonl", sessionJSONL(t, "sess-0001", f.wt, 10))
+	t.Setenv("PATH", filepath.Join(f.root, "no-git"))
+	t.Chdir(f.root)
+
+	r := runArchive(t, "--dest", f.dest, "--worktree", f.wt, "--repo", "app", "--branch", "me/1234/fix-cache")
+	require.Equal(t, 0, r.code, r.stderr)
+	require.FileExists(t, f.archiveFile("1234", "sess-0001"))
 }

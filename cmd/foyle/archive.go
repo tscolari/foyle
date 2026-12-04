@@ -18,6 +18,7 @@ import (
 	"github.com/tscolari/foyle/internal/harness"
 	"github.com/tscolari/foyle/internal/harness/omp"
 	"github.com/tscolari/foyle/internal/source"
+	"github.com/tscolari/foyle/internal/tmpl"
 	"github.com/tscolari/foyle/internal/transcript"
 )
 
@@ -25,10 +26,16 @@ import (
 // exits 1 without printing anything more.
 var errReported = errors.New("failures reported")
 
+// The config's defaults for an unset (or empty) path and remote.
+const (
+	defaultPath   = "{{.repo}}/{{.ticket}}"
+	defaultRemote = "origin"
+)
+
 type archiveOpts struct {
-	worktree, repo, branch, ticket, dest string
-	imports                              []string
-	dryRun, force                        bool
+	worktree, repoDir, repo, branch, ticket, dest string
+	imports                                       []string
+	dryRun, force                                 bool
 }
 
 func newArchiveCmd() *cobra.Command {
@@ -43,6 +50,7 @@ func newArchiveCmd() *cobra.Command {
 	}
 	f := cmd.Flags()
 	f.StringVar(&o.worktree, "worktree", "", "the worktree (default: the top level of the current directory's worktree)")
+	f.StringVar(&o.repoDir, "repo-dir", "", "the main repository, for the repo name and the remote (default: found from the worktree)")
 	f.StringVar(&o.repo, "repo", "", "the repository's name (default: the main repository's directory name)")
 	f.StringVar(&o.branch, "branch", "", "the branch (default: the worktree's current branch)")
 	f.StringVar(&o.ticket, "ticket", "", "the ticket (default: the branch's second segment)")
@@ -107,8 +115,9 @@ func dedupe(w io.Writer, sessions []session) []session {
 }
 
 // archive does the work and returns its failures. A failure that leaves
-// nothing to do (no destination, the ticket refusal) ends it with nothing
-// printed on stdout; the others are per item, and every writable session is
+// nothing to do (no destination, the ticket refusal, a broken config or
+// template) ends it before any session is read, with nothing printed on
+// stdout; the others are per item, and every writable session is
 // still written. Files Find skipped are noted on stderr and never fail;
 // files Read finds no session in yet are noted and counted as skipped.
 // When ctx is cancelled it stops early, without a summary; run makes that
@@ -127,10 +136,22 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 	if _, err := archive.Path(".", meta, transcript.Transcript{Harness: h.Name(), ID: "check"}); err != nil {
 		return []error{err}
 	}
-	dest, err := o.destination()
+	cfgPath, cfg, err := o.config()
 	if err != nil {
 		return []error{err}
 	}
+	dest := cfg.Dest
+	if dest == "" {
+		return []error{errors.New("no destination: pass --dest or set dest in ~/.config/foyle/config")}
+	}
+	tmpls, data, err := o.templates(cfgPath, cfg, worktree, meta)
+	if err != nil {
+		return []error{err}
+	}
+	if meta.Dir, err = tmpls.RenderPath(data); err != nil {
+		return []error{fmt.Errorf("%s: %w", cfgPath, err)}
+	}
+	meta.TemplateSHA = tmpls.FrontmatterSHA()
 
 	var failures []error
 	refs, err := h.Find(ctx, worktree)
@@ -193,12 +214,18 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 	kept := dedupe(stdout, read)
 
 	meta.Archived = time.Now().UTC()
+	data.Archived = meta.Archived
 	counts := map[archive.Result]int{}
 	for _, s := range kept {
 		if ctx.Err() != nil {
 			return failures
 		}
-		path, res, err := archive.Write(dest, meta, s.t, o.dryRun)
+		m := meta
+		if m.User, err = tmpls.RenderFrontmatter(data, s.t); err != nil {
+			failures = append(failures, fmt.Errorf("%s: archive: %w", s.ref.Name, err))
+			continue
+		}
+		path, res, err := archive.Write(dest, m, s.t, o.dryRun)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: archive: %w", s.ref.Name, err))
 			continue
@@ -220,9 +247,9 @@ func (o *archiveOpts) archive(ctx context.Context, stdout, stderr io.Writer) []e
 
 // resolve fills in the worktree and the archive metadata, asking git only
 // for what the flags left out: the pre-end hook may run after the worktree
-// directory is gone, with --worktree, --repo and --branch (or --ticket)
-// given. With --ticket given, the branch is only recorded, so failing to
-// find it (a detached HEAD, a removed worktree) leaves it empty.
+// directory is gone, with --worktree, --repo (or --repo-dir) and --branch
+// (or --ticket) given. With --ticket given, the branch is only recorded, so
+// failing to find it (a detached HEAD, a removed worktree) leaves it empty.
 func (o *archiveOpts) resolve() (string, archive.Meta, error) {
 	worktree := o.worktree
 	if worktree == "" {
@@ -241,7 +268,11 @@ func (o *archiveOpts) resolve() (string, archive.Meta, error) {
 
 	m := archive.Meta{Repo: o.repo, Branch: o.branch, Ticket: o.ticket, Workspace: filepath.Base(worktree), Version: version}
 	if m.Repo == "" {
-		if m.Repo, err = gitinfo.RepoName(worktree); err != nil {
+		from := worktree
+		if o.repoDir != "" {
+			from = o.repoDir
+		}
+		if m.Repo, err = gitinfo.RepoName(from); err != nil {
 			return "", archive.Meta{}, err
 		}
 	}
@@ -258,27 +289,78 @@ func (o *archiveOpts) resolve() (string, archive.Meta, error) {
 	return worktree, m, nil
 }
 
-// destination is --dest, made absolute, or dest in the configuration file.
-func (o *archiveOpts) destination() (string, error) {
-	if o.dest != "" {
-		abs, err := filepath.Abs(o.dest)
-		if err != nil {
-			return "", fmt.Errorf("--dest %q: %w", o.dest, err)
-		}
-		return abs, nil
-	}
+// config reads the configuration file, which every run does, and returns
+// its path and the settings with the defaults applied and --dest, made
+// absolute, in place of dest. A missing file gives the defaults.
+func (o *archiveOpts) config() (string, config.Config, error) {
 	path, err := config.DefaultPath()
 	if err != nil {
-		return "", err
+		return "", config.Config{}, err
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
-		return "", err
+		return "", config.Config{}, err
 	}
-	if cfg.Dest == "" {
-		return "", errors.New("no destination: pass --dest or set dest in ~/.config/foyle/config")
+	if o.dest != "" {
+		if cfg.Dest, err = filepath.Abs(o.dest); err != nil {
+			return "", config.Config{}, fmt.Errorf("--dest %q: %w", o.dest, err)
+		}
 	}
-	return cfg.Dest, nil
+	if cfg.Path == "" {
+		cfg.Path = defaultPath
+	}
+	if cfg.Remote == "" {
+		cfg.Remote = defaultRemote
+	}
+	return path, cfg, nil
+}
+
+// templates loads and validates the path and frontmatter templates and
+// returns them with the run's data, before any session is read. Git is
+// asked for the remote only when a template reads .remote. Errors in path
+// name the config file, since tmpl names only "path".
+func (o *archiveOpts) templates(cfgPath string, cfg config.Config, worktree string, m archive.Meta) (*tmpl.Templates, tmpl.RunData, error) {
+	data := tmpl.RunData{Repo: m.Repo, Ticket: m.Ticket, Branch: m.Branch, Workspace: m.Workspace}
+	// path alone first, so its errors can be told from the frontmatter's.
+	pathOnly, err := tmpl.Load(cfg.Path, "")
+	if err == nil {
+		err = pathOnly.Validate()
+	}
+	if err != nil {
+		return nil, data, fmt.Errorf("%s: %w", cfgPath, err)
+	}
+	t, err := tmpl.Load(cfg.Path, cfg.Frontmatter)
+	if err != nil {
+		return nil, data, err
+	}
+	if err := t.Validate(); err != nil {
+		return nil, data, err
+	}
+	if t.UsesRemote() {
+		if data.Remote, err = o.remote(worktree, cfg.Remote); err != nil {
+			return nil, data, err
+		}
+	}
+	return t, data, nil
+}
+
+// remote is the named remote of --repo-dir or, without it, of the
+// worktree's repository (linked worktrees share their remotes). A worktree
+// git can't find, as on the recovery path, gives an empty remote. Only the
+// parsed, redacted URL is kept.
+func (o *archiveOpts) remote(worktree, name string) (gitinfo.Remote, error) {
+	dir := o.repoDir
+	if dir == "" {
+		if _, err := gitinfo.Toplevel(worktree); err != nil {
+			return gitinfo.Remote{}, nil
+		}
+		dir = worktree
+	}
+	raw, err := gitinfo.RemoteURL(dir, name)
+	if err != nil || raw == "" {
+		return gitinfo.Remote{}, err
+	}
+	return gitinfo.ParseRemote(raw), nil
 }
 
 // ompHarness reads from FOYLE_OMP_HOME, or ~/.omp, made absolute so the
