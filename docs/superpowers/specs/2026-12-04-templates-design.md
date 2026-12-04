@@ -160,10 +160,9 @@ foyle:
   can never collide with one of foyle's. A top-level template key called
   `foyle` is a config error.
 - **Without a template,** the frontmatter is today's, byte for byte.
-- **Reruns:** the rerun check reads `source_sha256` from either place.
-  `template_sha256` is the sha256 of the template file plus `path`. When it
-  differs from the file's, the file is `updated`, even if the session didn't
-  change, so editing the template refreshes the archive on the next run.
+- **Reruns:** the rerun check reads `source_sha256` from either place, and
+  compares `template_sha256` as described in "Reruns and templates" below:
+  editing the frontmatter template refreshes the archive on the next run.
 
 ### Validation
 
