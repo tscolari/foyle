@@ -95,6 +95,26 @@ List: ["{{.ticket}}"]
 	require.Contains(t, out, `Ticket: "1234"`)
 }
 
+func TestFrontmatterQuotesYAML11Booleans(t *testing.T) {
+	// A plain value that renders to a YAML 1.1 boolean must be quoted, or a
+	// YAML 1.1 reader (Obsidian's, PyYAML) takes it as a boolean.
+	for _, word := range []string{
+		"y", "Y", "yes", "Yes", "YES", "n", "N", "no", "No", "NO",
+		"true", "True", "TRUE", "false", "False", "FALSE",
+		"on", "On", "ON", "off", "Off", "OFF",
+	} {
+		t.Run(word, func(t *testing.T) {
+			fm := "P: " + word[:1] + `{{"` + word[1:] + `"}}` + "\n"
+			out, back := render(t, fm, runData(), sampleTranscript())
+			require.Equal(t, map[string]any{"P": word}, back, out)
+			require.Equal(t, `P: "`+word+`"`+"\n", out)
+		})
+	}
+	out, back := render(t, "P: n{{\"o\"}}\nQ: o{{\"n\"}}\nR: no{{\"pe\"}}\n", runData(), sampleTranscript())
+	require.Equal(t, map[string]any{"P": "no", "Q": "on", "R": "nope"}, back, out)
+	require.Equal(t, "P: \"no\"\nQ: \"on\"\nR: nope\n", out)
+}
+
 func TestFrontmatterHostileTitle(t *testing.T) {
 	tr := sampleTranscript()
 	// Each source style, and what it appends to the rendered title.

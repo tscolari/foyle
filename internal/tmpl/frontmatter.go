@@ -143,7 +143,8 @@ func join(name, key string) string {
 
 // RenderFrontmatter renders the frontmatter file for one transcript: a copy
 // of its mapping with every string scalar rendered and tagged !!str, so it
-// encodes quoted whenever it would otherwise read back as another type, and
+// encodes quoted whenever it would otherwise read back as another type (in
+// YAML 1.1 too: yes, no, on, off, y, n), and
 // without the template's comments. It returns nil without a frontmatter file.
 func (t *Templates) RenderFrontmatter(r RunData, tr transcript.Transcript) (*yaml.Node, error) {
 	if t.fm == nil {
@@ -169,6 +170,10 @@ func (f *frontmatter) render(n *yaml.Node, data map[string]any) (*yaml.Node, err
 		c.Style &^= yaml.TaggedStyle | yaml.LiteralStyle | yaml.FoldedStyle
 		if strings.ContainsAny(c.Value, "\n\t") {
 			c.Style = yaml.DoubleQuotedStyle
+		} else if c.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) == 0 && yaml11Bools[c.Value] {
+			// yaml.v3 writes these plain, but YAML 1.1 readers take them
+			// for booleans.
+			c.Style = yaml.DoubleQuotedStyle
 		}
 		return &c, nil
 	}
@@ -182,4 +187,14 @@ func (f *frontmatter) render(n *yaml.Node, data map[string]any) (*yaml.Node, err
 		}
 	}
 	return &c, nil
+}
+
+// yaml11Bools are the plain scalars YAML 1.1 reads as booleans.
+var yaml11Bools = map[string]bool{
+	"y": true, "Y": true, "yes": true, "Yes": true, "YES": true,
+	"n": true, "N": true, "no": true, "No": true, "NO": true,
+	"true": true, "True": true, "TRUE": true,
+	"false": true, "False": true, "FALSE": true,
+	"on": true, "On": true, "ON": true,
+	"off": true, "Off": true, "OFF": true,
 }
