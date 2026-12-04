@@ -1,6 +1,6 @@
 # foyle templates: design
 
-Status: draft for review, 2026-12-04.
+Status: implemented (branch templates), 2026-12-04.
 
 ## Why
 
@@ -214,8 +214,9 @@ Changing only `path` writes to the new folder, so those files are new
 My homenix module (`modules/packages/foyle.nix`, in the homenix repo) gains
 options alongside `dest`:
 
-- `path` and `remote`: strings, null by default (foyle's defaults apply),
-  written into `~/.config/foyle/config` when set;
+- `path`: a string, the vault template below by default; `remote`: a string,
+  null by default (foyle's default applies). Each is written into
+  `~/.config/foyle/config` when set;
 - `frontmatter`: an attribute set, null by default. When set, it is rendered
   to `~/.config/foyle/frontmatter.yaml` with `pkgs.formats.yaml`, and the
   config gets `frontmatter=frontmatter.yaml`. Template expressions are plain

@@ -97,6 +97,9 @@ config linked in from elsewhere (the Nix store, say) still finds
 `~/.config/foyle/frontmatter.yaml`. An empty `path` or `remote` gives the
 default.
 
+Since the file is read even with `--dest`, a broken file, or a `dest=` in it
+that isn't absolute, fails runs that pass `--dest` too.
+
 ```
 # where foyle archive writes
 dest=~/archive
@@ -340,8 +343,9 @@ repository: `--repo-dir`, or the worktree's repository. The scp form
 repository without that remote gives an empty `.remote`; a URL foyle can't
 split keeps only `.remote.url`. Without `--repo-dir`, a worktree git can't
 find (it's gone, on worktool's recovery path) gives an empty `.remote` too,
-which `default` covers. git is asked for the remote only when a template uses
-`.remote`.
+which `default` covers. A `--repo-dir` that isn't a git repository isn't
+covered: it fails the run, and only a missing worktree degrades to an empty
+`.remote`. git is asked for the remote only when a template uses `.remote`.
 
 `path` is rendered once per run, before any session is read, so it sees only
 `.repo`, `.ticket`, `.branch`, `.workspace` and `.remote`. `.archived` isn't
@@ -376,6 +380,9 @@ values included. The result is always a string: `"1234"` or `"true"` doesn't
 turn into a number or a boolean. Keys, numbers, booleans and nulls are left
 as they are. A value that renders with a newline or a tab is written
 double-quoted, with `\n` and `\t` escapes, so no value can break the YAML.
+A plain value that renders to a word YAML 1.1 reads as a boolean (`yes`,
+`no`, `on`, `off`, `y`, `n`, in any of their case forms) is written
+double-quoted too, so older YAML readers keep it a string.
 Comments stay in the template: they aren't copied into the archives.
 
 A value that starts with `{` or `[`, or holds `: ` or ` #` (which starts a
@@ -410,6 +417,10 @@ With a destination set, a mistake shows up on the first run after the edit,
 Like any other failure, `--force` turns it into a warning, and then nothing
 is written; Ctrl-C stays fatal.
 
+The sample data has every value set and one model, so an error that depends
+on the real data, such as `index .models 0` for a session with no models,
+only shows up during a real run, for that session.
+
 ### Reruns and templates
 
 The rerun check compares `source_sha256` (top-level, or under `foyle:`) and
@@ -426,6 +437,10 @@ frontmatter template refreshes the archive on the next run:
 
 Changing `path` writes to the new folders, so those files come out as
 `wrote`. The old ones stay where they were.
+
+Only the frontmatter file's bytes and the session decide a refresh: changing
+`remote=`, the remote's URL or `--repo`, or upgrading foyle, leaves existing
+files `unchanged`, with the values they were rendered with.
 
 ## Output, reruns and failures
 
