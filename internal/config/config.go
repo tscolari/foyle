@@ -16,6 +16,14 @@ import (
 type Config struct {
 	// Dest is the directory archives are written under.
 	Dest string
+	// Path is the folder layout template under Dest, as written: no ~
+	// expansion.
+	Path string
+	// Frontmatter is the absolute path of the frontmatter template file,
+	// or empty for none.
+	Frontmatter string
+	// Remote is the name of the git remote whose URL feeds .remote.
+	Remote string
 }
 
 // DefaultPath returns the configuration file's location,
@@ -62,6 +70,14 @@ func Load(path string) (Config, error) {
 			if !filepath.IsAbs(cfg.Dest) {
 				return Config{}, fmt.Errorf("%s line %d: dest %q is not an absolute path", path, n, value)
 			}
+		case "path":
+			cfg.Path = value
+		case "frontmatter":
+			if cfg.Frontmatter, err = resolveRelative(path, value); err != nil {
+				return Config{}, fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+		case "remote":
+			cfg.Remote = value
 		default:
 			return Config{}, fmt.Errorf("%s line %d: unknown key %q", path, n, key)
 		}
@@ -70,6 +86,23 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
 	return cfg, nil
+}
+
+// resolveRelative expands a leading ~ in value and joins a relative result
+// with the directory of configPath as given. Symlinks aren't resolved, so a
+// config linked in from elsewhere finds files next to the link.
+func resolveRelative(configPath, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	value, err := expandTilde(value)
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(value) {
+		return value, nil
+	}
+	return filepath.Abs(filepath.Join(filepath.Dir(configPath), value))
 }
 
 // expandTilde replaces a leading ~ (alone or followed by /) with the home
