@@ -500,3 +500,202 @@ func TestWriteConcurrent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "no leftover temp files")
 }
+
+// fixtureTranscript is the session behind testdata/flat.md: the sample plus
+// an abandoned branch.
+func fixtureTranscript() transcript.Transcript {
+	tr := sampleTranscript()
+	tr.Abandoned = []transcript.Branch{{
+		After: at("2026-11-26T14:45:00Z"),
+		Turns: []transcript.Turn{{Who: "You", At: at("2026-11-26T14:46:00Z"), Text: "Try another way."}},
+	}}
+	return tr
+}
+
+// userNode parses src as the user frontmatter mapping, as tmpl would.
+func userNode(t *testing.T, src string) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte(src), &doc))
+	require.Len(t, doc.Content, 1)
+	require.Equal(t, yaml.MappingNode, doc.Content[0].Kind)
+	return doc.Content[0]
+}
+
+func keys(m *yaml.Node) []string {
+	var ks []string
+	for i := 0; i < len(m.Content); i += 2 {
+		ks = append(ks, m.Content[i].Value)
+	}
+	return ks
+}
+
+func lookup(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func TestRenderWithoutTemplateUnchanged(t *testing.T) {
+	want, err := os.ReadFile("testdata/flat.md")
+	require.NoError(t, err)
+	m := sampleMeta()
+	m.Dir = []string{"core", "1234"}
+	got, err := archive.Render(m, fixtureTranscript())
+	require.NoError(t, err)
+	require.Equal(t, string(want), string(got))
+}
+
+func TestRenderWithTemplate(t *testing.T) {
+	user := userNode(t, "project: core\nticket_id: \"1234\"\ntags: [archive, llm]\n")
+	before, err := yaml.Marshal(user)
+	require.NoError(t, err)
+
+	m := sampleMeta()
+	m.User = user
+	m.TemplateSHA = "tmpl-a"
+	out, err := archive.Render(m, fixtureTranscript())
+	require.NoError(t, err)
+	fm, body := parseFrontmatter(t, out)
+
+	require.Equal(t, []string{"project", "ticket_id", "tags", "foyle"}, keys(fm))
+	require.Equal(t, "1234", lookup(fm, "ticket_id").Value)
+	require.Equal(t, "!!str", lookup(fm, "ticket_id").Tag)
+
+	f := lookup(fm, "foyle")
+	require.Equal(t, yaml.MappingNode, f.Kind)
+	require.Equal(t, []string{
+		"harness", "session", "title", "repo", "ticket", "workspace", "branch", "cwd",
+		"source", "started", "ended", "models", "source_sha256", "archived", "version",
+		"template_sha256",
+	}, keys(f))
+	require.Equal(t, "v0.1.0", lookup(f, "version").Value)
+	require.Equal(t, "tmpl-a", lookup(f, "template_sha256").Value)
+	require.Equal(t, "sha-one", lookup(f, "source_sha256").Value)
+	require.Equal(t, "1234", lookup(f, "ticket").Value)
+	require.Equal(t, "!!str", lookup(f, "ticket").Tag)
+
+	want, err := os.ReadFile("testdata/flat.md")
+	require.NoError(t, err)
+	_, flatBody := splitFrontmatter(t, want)
+	require.Equal(t, flatBody, body)
+
+	after, err := yaml.Marshal(user)
+	require.NoError(t, err)
+	require.Equal(t, string(before), string(after), "Render leaves the user node alone")
+}
+
+func TestRenderRefusesUserFoyleKey(t *testing.T) {
+	m := sampleMeta()
+	m.User = userNode(t, "foyle: mine\n")
+	_, err := archive.Render(m, sampleTranscript())
+	require.Error(t, err)
+}
+
+func TestPathUsesDir(t *testing.T) {
+	dest := t.TempDir()
+	m := sampleMeta()
+	m.Dir = []string{"core", "1234"}
+	p, err := archive.Path(dest, m, sampleTranscript())
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(dest, "core", "1234", "2026-11-26T14-44-12Z-omp-abc.md"), p)
+}
+
+func TestPathRefusesUnsafeDir(t *testing.T) {
+	for _, dir := range [][]string{{".."}, {"core", ".."}, {"."}, {""}, {"a/b"}, {`a\b`}, {"a\x00b"}, {"..", "..", "x"}} {
+		t.Run(strings.Join(dir, "|"), func(t *testing.T) {
+			m := sampleMeta()
+			m.Dir = dir
+			_, err := archive.Path(t.TempDir(), m, sampleTranscript())
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestPathStillRefusesUnsafeRepoTicket(t *testing.T) {
+	for _, bad := range []string{"", "a/b", "..", ".", `a\b`, "a\x00b"} {
+		for _, field := range []string{"repo", "ticket"} {
+			t.Run(field+"="+bad, func(t *testing.T) {
+				m := sampleMeta()
+				m.Dir = []string{"core", "1234"}
+				if field == "repo" {
+					m.Repo = bad
+				} else {
+					m.Ticket = bad
+				}
+				_, err := archive.Path(t.TempDir(), m, sampleTranscript())
+				require.Error(t, err)
+			})
+		}
+	}
+}
+
+func TestRerunTable(t *testing.T) {
+	flat := func(*testing.T) archive.Meta { return sampleMeta() }
+	tmpl := func(sha string) func(*testing.T) archive.Meta {
+		return func(t *testing.T) archive.Meta {
+			m := sampleMeta()
+			m.User = userNode(t, "project: core\n")
+			m.TemplateSHA = sha
+			return m
+		}
+	}
+	cases := []struct {
+		name        string
+		todaysFile  bool // the existing file is testdata/flat.md, from today's code
+		file, rerun func(*testing.T) archive.Meta
+		changed     bool // the session's source changed between runs
+		want        archive.Result
+	}{
+		{"today's flat file, no template", true, nil, flat, false, archive.Unchanged},
+		{"today's flat file, no template, source changed", true, nil, flat, true, archive.Updated},
+		{"today's flat file, a template", true, nil, tmpl("tmpl-a"), false, archive.Updated},
+		{"no template, no template", false, flat, flat, false, archive.Unchanged},
+		{"no template, a template", false, flat, tmpl("tmpl-a"), false, archive.Updated},
+		{"template A, template A", false, tmpl("tmpl-a"), tmpl("tmpl-a"), false, archive.Unchanged},
+		{"template A, template A, source changed", false, tmpl("tmpl-a"), tmpl("tmpl-a"), true, archive.Updated},
+		{"template A, template B", false, tmpl("tmpl-a"), tmpl("tmpl-b"), false, archive.Updated},
+		{"template A, no template", false, tmpl("tmpl-a"), flat, false, archive.Updated},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dest := t.TempDir()
+			tr := fixtureTranscript()
+			if c.todaysFile {
+				data, err := os.ReadFile("testdata/flat.md")
+				require.NoError(t, err)
+				p, err := archive.Path(dest, sampleMeta(), tr)
+				require.NoError(t, err)
+				require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
+				require.NoError(t, os.WriteFile(p, data, 0o644))
+			} else {
+				_, r, err := archive.Write(dest, c.file(t), tr, false)
+				require.NoError(t, err)
+				require.Equal(t, archive.Wrote, r)
+			}
+			if c.changed {
+				tr.SourceSHA256 = "sha-two"
+			}
+			rerun := c.rerun(t)
+			p, r, err := archive.Write(dest, rerun, tr, false)
+			require.NoError(t, err)
+			require.Equal(t, c.want, r)
+
+			// An updated file is what the rerun's config renders, and a
+			// third run leaves it alone.
+			if c.want == archive.Updated {
+				got, err := os.ReadFile(p)
+				require.NoError(t, err)
+				want, err := archive.Render(rerun, tr)
+				require.NoError(t, err)
+				require.Equal(t, string(want), string(got))
+			}
+			_, r, err = archive.Write(dest, rerun, tr, false)
+			require.NoError(t, err)
+			require.Equal(t, archive.Unchanged, r)
+		})
+	}
+}

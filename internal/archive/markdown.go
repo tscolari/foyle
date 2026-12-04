@@ -2,6 +2,7 @@ package archive
 
 import (
 	"bytes"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -22,16 +23,31 @@ type Meta struct {
 	Branch    string
 	Archived  time.Time
 	Version   string
+	// Dir is the rendered path below dest, one folder per segment; empty
+	// means today's <repo>/<ticket>.
+	Dir []string
+	// User is the rendered frontmatter template, a mapping, or nil without
+	// a template.
+	User *yaml.Node
+	// TemplateSHA is the sha256 of the frontmatter template file, "" without
+	// one.
+	TemplateSHA string
 }
 
 // Render returns the markdown file for t: YAML frontmatter, the title, the
-// turns and, when there are any, the abandoned branches.
+// turns and, when there are any, the abandoned branches. Without m.User the
+// frontmatter is foyle's keys alone; with it, the user's keys come first and
+// foyle's go under a single foyle: key.
 func Render(m Meta, t transcript.Transcript) ([]byte, error) {
+	fm, err := frontmatter(m, t)
+	if err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
 	buf.WriteString("---\n")
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(frontmatter(m, t)); err != nil {
+	if err := enc.Encode(fm); err != nil {
 		return nil, err
 	}
 	if err := enc.Close(); err != nil {
@@ -128,7 +144,8 @@ func nextFence(open, line string) string {
 }
 
 // frontmatter builds the mapping node directly so the key order is exact.
-func frontmatter(m Meta, t transcript.Transcript) *yaml.Node {
+// m.User is only read, never changed, so one node can serve many sessions.
+func frontmatter(m Meta, t transcript.Transcript) (*yaml.Node, error) {
 	models := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
 	for _, model := range t.Models {
 		models.Content = append(models.Content, str(model))
@@ -151,13 +168,30 @@ func frontmatter(m Meta, t transcript.Transcript) *yaml.Node {
 		{"models", models},
 		{"source_sha256", str(t.SourceSHA256)},
 		{"archived", timestamp(m.Archived)},
-		{"foyle", str(m.Version)},
 	}
-	node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	own := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 	for _, f := range fields {
-		node.Content = append(node.Content, str(f.key), f.value)
+		own.Content = append(own.Content, str(f.key), f.value)
 	}
-	return node
+	if m.User == nil {
+		own.Content = append(own.Content, str("foyle"), str(m.Version))
+		return own, nil
+	}
+
+	if m.User.Kind != yaml.MappingNode {
+		return nil, errors.New("frontmatter template must render to a mapping")
+	}
+	if mapValue(m.User, "foyle") != nil {
+		return nil, errors.New("frontmatter template must not set the foyle key")
+	}
+	own.Content = append(own.Content,
+		str("version"), str(m.Version),
+		str("template_sha256"), str(m.TemplateSHA))
+	node := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	node.Content = make([]*yaml.Node, 0, len(m.User.Content)+2)
+	node.Content = append(node.Content, m.User.Content...)
+	node.Content = append(node.Content, str("foyle"), own)
+	return node, nil
 }
 
 // str is a string scalar; the encoder quotes it when it would otherwise read
