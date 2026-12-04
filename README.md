@@ -121,7 +121,7 @@ Run inside a worktree with no flags, foyle asks git for what it needs:
 | flag | default |
 |---|---|
 | `--worktree` | the top level of the current directory's worktree (`git rev-parse --show-toplevel`) |
-| `--repo-dir` | the worktree's own repository: the main repository, for `--repo`'s default and the remote |
+| `--repo-dir` | found from the worktree. It's the main repository, used for `--repo`'s default and `.remote` |
 | `--repo` | the main repository's directory name: the parent of `git rev-parse --path-format=absolute --git-common-dir`, run in `--repo-dir` when given |
 | `--branch` | the worktree's current branch; a detached HEAD is an error |
 | `--ticket` | the branch's second `/` segment when it has three or more (`me/1234/fix-cache` gives `1234`) |
@@ -317,7 +317,7 @@ last. Without one, the frontmatter is the flat one above.
 
 Every template gets the same data, with `missingkey=error`, so a typo such
 as `.tickt` is an error instead of an empty string. A missing value is an
-empty string or a zero time.
+empty string, an empty list (`.models`) or a zero time.
 
 | variable | value |
 |---|---|
@@ -376,17 +376,20 @@ values included. The result is always a string: `"1234"` or `"true"` doesn't
 turn into a number or a boolean. Keys, numbers, booleans and nulls are left
 as they are. A value that renders with a newline or a tab is written
 double-quoted, with `\n` and `\t` escapes, so no value can break the YAML.
+Comments stay in the template: they aren't copied into the archives.
 
-A value holding `{{` has to be quoted in YAML, and inside a double-quoted
-value a template's own quotes must be escaped:
+A value that starts with `{` or `[`, or holds `: ` or ` #` (which starts a
+comment), has to be quoted in YAML, and inside a double-quoted value a
+template's own quotes must be escaped:
 `"[[{{.archived | date \"2006-01-02\"}}]]"`. A single-quoted value takes them
 as they are: `'[[{{.archived | date "2006-01-02"}}]]'`.
 
-These are refused with the file and line: a duplicate key, anchors (`&`),
-aliases (`*`) and merge keys (`<<`), and a top-level `foyle` key, which is
-foyle's own. So are a file that holds more than one document or isn't a
-mapping at the top, and a template that doesn't parse. An empty file is
-refused too, and a YAML syntax error carries the YAML parser's own `line N`.
+These are refused with the file and line: a duplicate key, a key that isn't
+a scalar, anchors (`&`), aliases (`*`) and merge keys (`<<`), and a top-level
+`foyle` key, which is foyle's own. So are a file that holds more than one
+document or isn't a mapping at the top, and a template that doesn't parse.
+An empty file is refused too, and a YAML syntax error carries the YAML
+parser's own `line N`.
 
 ### Validation
 
@@ -402,7 +405,8 @@ or a refused folder fails the run, named by the file (the config file for
 /home/me/.config/foyle/frontmatter.yaml:2: duplicate key "Tags" (first at line 1)
 ```
 
-A mistake shows up on the first run after the edit, `--dry-run` included.
+With a destination set, a mistake shows up on the first run after the edit,
+`--dry-run` included (without one, the run stops at `no destination` first).
 Like any other failure, `--force` turns it into a warning, and then nothing
 is written; Ctrl-C stays fatal.
 
