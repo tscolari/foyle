@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Flags personal or private information in the repository: tracked file
-# content plus every commit message and author/committer name. Commit
-# emails are not checked: commits carry the author's normal, signed identity.
+# content plus every commit message and author/committer name. Emails are
+# only checked in files: commits carry the author's normal, signed identity,
+# and their messages carry it too (Co-authored-by trailers from GitHub merges).
 #
 # Always flagged:
-#   - email addresses other than GitHub noreply addresses and GitHub's own
-#     bot addresses (support and noreply at github.com, which Dependabot and
-#     GitHub's web merges put in commits)
+#   - in files, email addresses other than GitHub noreply addresses and
+#     GitHub's own bot addresses (support and noreply at github.com)
 #   - UUIDs, except those starting with 00000000- under a testdata/ directory
 #   - home directory paths under /Users/
 # Additionally, when the denylist file exists, each non-empty line of it is
@@ -60,11 +60,11 @@ scan_files() {
 scan_commits() {
 	local sha text
 	for sha in $(git rev-list --all); do
-		# Names only: the denylist still applies to them, but commit emails
-		# are deliberately not checked.
+		# Emails are deliberately not checked in commits, neither the
+		# identities nor the message; the denylist still applies to the text.
 		text="$(git show -s --format='%an%n%cn%n%B' "$sha")"
 		{
-			grep -n -o -E -e "$email_re" -e "$uuid_re" -e "$home_re" <<<"$text" |
+			grep -n -o -E -e "$uuid_re" -e "$home_re" <<<"$text" |
 				sed "s/^/commit ${sha:0:12}:/" | filter
 			if [[ -n "$deny" ]]; then
 				grep -n -i -F -f "$deny" <<<"$text" | cut -d: -f1 | sed "s/^/commit ${sha:0:12}:/"
