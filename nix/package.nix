@@ -22,7 +22,7 @@ buildGoModule {
     ];
   };
 
-  vendorHash = "sha256-ObM5Xn5Bp0h4+Zvk1II2RAXR9JVE6ftoOrP6VE7B2ds=";
+  vendorHash = "sha256-y3VOgvcN81u+FXip9Ki9qwPlCEe39UKVdYikYNcqM40=";
 
   # No subPackages: cmd/foyle is the only main package, and leaving it unset
   # makes the check phase run every package's tests, not just cmd/foyle's.
