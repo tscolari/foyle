@@ -1,0 +1,122 @@
+name: Vendor hash
+
+# Dependabot bumps go.mod and go.sum but knows nothing about nix/package.nix.
+# Every gomod PR leaves vendorHash stale and breaks the flake. This workflow
+# recomputes the hash and commits it to the PR branch.
+#
+# Once the fix is committed, Dependabot stops rebasing the PR by itself.
+# Comment "@dependabot recreate" to rebuild it; the new push runs this again.
+
+on:
+  pull_request:
+    paths:
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+# The actor flag keeps the app's own follow-up run (whose jobs are skipped)
+# out of the Dependabot group: it would otherwise cancel the run that pushed.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.actor == 'dependabot[bot]' }}
+  cancel-in-progress: true
+
+jobs:
+  # Runs the PR's Nix code. Holds no secrets and no write token.
+  compute:
+    # The PR author and same-repo checks pin this to Dependabot's own branch.
+    # The actor check keeps out heads pushed by anyone else (a collaborator,
+    # the app's fix commit): those runs are skipped. It also decides whether
+    # Dependabot secrets are present at all, since they only reach runs whose
+    # actor is dependabot[bot]. zizmor's bot-conditions targets actor-only
+    # gates. Re-runs keep the original actor and the original head.sha.
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.actor == 'dependabot[bot]' # zizmor: ignore[bot-conditions]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      vendor-hash: ${{ steps.hash.outputs.vendor-hash }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # No github-token: the action would otherwise write it into nix.conf,
+      # where the PR's Nix evaluation can read it. source-tag pins the installer.
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          github-token: ''
+          source-tag: v3.25.0
+
+      # --inputs-from . takes nix-update from flake.lock's nixpkgs, not the
+      # registry's moving one. --version=skip only refreshes vendorHash.
+      - name: Update vendorHash
+        run: nix run --inputs-from . nixpkgs#nix-update -- --flake --version=skip foyle
+
+      - id: hash
+        name: Read vendorHash
+        run: |
+          if git diff --quiet -- nix/package.nix; then
+            echo "vendorHash already up to date"
+            exit 0
+          fi
+          hash=$(sed -nE 's/^[[:space:]]*vendorHash = "(sha256-[A-Za-z0-9+/]{43}=)";$/\1/p' nix/package.nix)
+          if [ -z "$hash" ]; then
+            echo "::error::nix/package.nix changed but vendorHash is not a sha256 SRI hash"
+            exit 1
+          fi
+          echo "vendor-hash=${hash}" >> "$GITHUB_OUTPUT"
+
+  # Holds the app token. Runs no Nix and nothing from the PR: it applies a
+  # validated string to one line and pushes.
+  push:
+    needs: compute
+    if: needs.compute.outputs.vendor-hash != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Apply vendorHash
+        env:
+          VENDOR_HASH: ${{ needs.compute.outputs.vendor-hash }}
+        run: |
+          if ! [[ "$VENDOR_HASH" =~ ^sha256-[A-Za-z0-9+/]{43}=$ ]]; then
+            echo "::error::refusing malformed vendorHash"
+            exit 1
+          fi
+          sed -i -E "s|^([[:space:]]*vendorHash = \")sha256-[A-Za-z0-9+/]{43}=(\";)$|\1${VENDOR_HASH}\2|" nix/package.nix
+          if [ "$(git diff --numstat)" != "$(printf '1\t1\tnix/package.nix')" ]; then
+            echo "::error::expected a one-line change to nix/package.nix"
+            git diff
+            exit 1
+          fi
+
+      # A push made with GITHUB_TOKEN doesn't start new workflow runs, which
+      # would leave the PR's CI red on the stale hash. An app token does.
+      # Both secrets must be Dependabot secrets.
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.VENDOR_HASH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VENDOR_HASH_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # No --force: if the branch moved since this event, the push is
+      # rejected and the run for the newer push takes over.
+      - name: Commit and push
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          user_id=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git commit -m "fix(nix): update vendorHash" -- nix/package.nix
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/${HEAD_REF}"

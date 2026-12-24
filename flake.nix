@@ -17,7 +17,7 @@
 
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      version = "0.0.1" + lib.optionalString (self ? shortRev) "-${self.shortRev}";
+      version = "0.0.2" + lib.optionalString (self ? shortRev) "-${self.shortRev}";
 
       foyleFor = pkgs: pkgs.callPackage ./nix/package.nix { inherit version; };
     in

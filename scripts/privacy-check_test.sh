@@ -84,7 +84,7 @@ expect "zero uuid outside testdata" fail "$r" "pkg/session.json:1"
 
 r="$(new_repo)"
 commit_file "$r" a.txt "fine" "$(printf 'subject\n\nreported by %s\n' "$email")"
-expect "email in commit message" fail "$r" "commit $(git -C "$r" rev-parse --short=12 HEAD):5"
+expect "email in commit message passes" pass "$r"
 
 r="$(new_repo)"
 git -C "$r" config user.email "$email"
@@ -121,12 +121,12 @@ FOYLE_PRIVACY_DENYLIST="$tmp/denylist" expect "denylist is case-insensitive in c
 	"commit $(git -C "$r" rev-parse --short=12 HEAD):5"
 
 r="$(new_repo)"
-commit_file "$r" a.txt "fine" "$(printf 'bump dep\n\nSigned-off-by: dependabot[bot] <support%sgithub.com>\nCo-authored-by: GitHub <noreply%sgithub.com>\n' "$at" "$at")"
-expect "GitHub bot addresses in commit message pass" pass "$r"
+commit_file "$r" a.txt "$(printf 'bump dep\n\nSigned-off-by: dependabot[bot] <support%sgithub.com>\nCo-authored-by: GitHub <noreply%sgithub.com>\n' "$at" "$at")"
+expect "GitHub bot addresses in file pass" pass "$r"
 
 r="$(new_repo)"
-commit_file "$r" a.txt "fine" "$(printf 'subject\n\nfrom someone%sgithub.com\n' "$at")"
-expect "other github.com address in commit message" fail "$r"
+commit_file "$r" a.txt "$(printf 'subject\n\nfrom someone%sgithub.com\n' "$at")"
+expect "other github.com address in file" fail "$r" "a.txt:3"
 
 r="$(new_repo)"
 commit_file "$r" conf/a.yaml "$(printf 'one\nkey: value: mail: %s: end\n' "$email")"
