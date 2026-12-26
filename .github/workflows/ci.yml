@@ -15,13 +15,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Linux only: the macOS nix job already runs the unit tests on a Mac, through
+  # the package's check phase (without -race).
   test:
-    name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: test
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
